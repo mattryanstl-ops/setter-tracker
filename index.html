@@ -202,6 +202,7 @@ details li{margin:4px 0}
       <select id="fps"><option value="0">Auto</option><option value="24">24 fps</option><option value="25">25 fps</option><option value="30">30 fps</option><option value="60">60 fps</option><option value="120">120 fps</option><option value="240">240 fps</option></select>
     </div>
     <label class="chk"><input id="slow" type="checkbox"><span>Slow-motion clip: work out the real timing from gravity</span></label>
+    <label class="chk"><input id="snap" type="checkbox" checked><span>Find the ball's center from its outline (taps and Auto-track)</span></label>
     <label class="chk"><input id="lockg" type="checkbox"><span>Assume exact gravity (steadier with only a few points)</span></label>
   </section>
 
@@ -213,7 +214,7 @@ details li{margin:4px 0}
         <li>Press <b>Live camera</b>. It keeps only the last few minutes in memory; nothing is saved to your phone.</li>
         <li>Tap where each antenna meets the top of the net. The red-and-white ticks should end at the antenna tips. The camera can't move after this.</li>
         <li>After a set, press <b>Review last set</b>, scrub to where the ball is coming down into the setter's hands, choose <b>Ball</b> and tap it. Tap a few frames through the hands, then press <b>Auto-track</b> once the ball is clear.</li>
-        <li>The app finds the moment the ball turns from going down to going up. That's the release, and the timer runs from there to the target.</li>
+        <li>The app finds the center of the ball from its round outline (the green circle and cross lines), so a tap doesn't have to be exact. The timer starts at the moment the center changes from moving down to moving up, and runs to the target.</li>
       </ol>
       <p>Angles hold up well if the camera faces the net squarely. Heights and distances assume the ball travels close to the net's plane. A set 3 ft off the net, filmed from 30 ft, reads about 10% too big.</p>
     </details>
@@ -233,9 +234,9 @@ const G = 9.81, ANT = 0.8, BALL_R = 0.105, FT = 0.3048, IN = 0.0254;
 
 const S = {
   vw: 0, vh: 0, dur: 0, autoFps: 0, frame: 0, n: 0, mode: 'L', live: false,
-  cal: { L: null, R: null }, pts: [], hist: [], tracking: false, touch: null
+  cal: { L: null, R: null }, pts: [], hist: [], tracking: false, touch: null, preview: null
 };
-const set = { net: 2.43, gap: 9, fps: 0, slow: false, lockg: false, tgt: 3, side: 'auto', refFt: 8, refIn: 6, jump: 2, buf: 180 };
+const set = { net: 2.43, gap: 9, fps: 0, slow: false, lockg: false, tgt: 3, side: 'auto', refFt: 8, refIn: 6, jump: 2, buf: 180, snap: true };
 
 const fps = () => +set.fps || S.autoFps || 30;
 const ft = i => (i + 0.5) / fps();
@@ -293,22 +294,131 @@ function fit(p, lockG) {
   F.rms = Math.sqrt(p.reduce((acc, q) => acc + F.res(q) ** 2, 0) / n);
   return F;
 }
-/* first point where the ball turns from going down to going up (lowest point in the setter's hands) */
+/* vertical velocity of the ball's center at each point: slope of a local quadratic over about ±0.05 s */
+function vVel(p) {
+  const n = p.length;
+  return p.map((q, i) => {
+    let lo = i, hi = i;
+    while (lo > 0 && (q.t - p[lo - 1].t <= 0.05 || i - lo < 2)) lo--;
+    while (hi < n - 1 && (p[hi + 1].t - q.t <= 0.05 || hi - i < 2)) hi++;
+    const span = Math.max(q.t - p[lo].t, p[hi].t - q.t) || 1, s = [], v = [];
+    for (let j = lo; j <= hi; j++) { s.push((p[j].t - q.t) / span); v.push(p[j].y); }
+    const c = s.length >= 3 ? quad(s, v) : null;
+    return c ? c[1] / span : (p[hi].y - p[lo].y) / ((p[hi].t - p[lo].t) || 1);
+  });
+}
+/* timer start: the moment the ball's center changes vertical direction, from moving down to moving up (in the setter's hands) */
 function findRelease(p) {
-  for (let i = 1; i < p.length - 1; i++) {
-    const lo = Math.max(0, i - 4), hi = Math.min(p.length - 1, i + 4);
-    let low = true;
-    for (let j = lo; j <= hi; j++) if (p[j].y < p[i].y) { low = false; break; }
-    if (!low) continue;
-    const down = Math.max(...p.slice(lo, i).map(q => q.y)) - p[i].y;
-    const up = Math.max(...p.slice(i + 1, hi + 1).map(q => q.y)) - p[i].y;
-    if (down < 0.03 || up < 0.03) continue;
-    let t = p[i].t;
-    const q = quad([-1, 0, 1].map(k => p[i + k].t - p[i].t), [-1, 0, 1].map(k => p[i + k].y));
-    if (q && q[2] > 0) t = p[i].t + clamp(-q[1] / (2 * q[2]), p[i - 1].t - p[i].t, p[i + 1].t - p[i].t);
-    return { i, t, x: p[i].x, y: p[i].y };
+  const n = p.length;
+  if (n < 5) return null;
+  const vy = vVel(p);
+  for (let i = 1; i < n; i++) {
+    if (!(vy[i - 1] < 0 && vy[i] >= 0)) continue;
+    const low = Math.min(p[i - 1].y, p[i].y);
+    const drop = Math.max(...p.slice(Math.max(0, i - 8), i).map(q => q.y)) - low;   // it came down at least 2 cm
+    const rise = Math.max(...p.slice(i, i + 10).map(q => q.y)) - low;              // and goes up at least 5 cm
+    let up = true;
+    for (let j = i; j < Math.min(n, i + 3); j++) if (vy[j] < 0) { up = false; break; } // and keeps going up
+    if (drop < 0.02 || rise < 0.05 || !up) continue;
+    // the exact moment: vertical velocity is zero at the bottom of a tight curve through the lowest points
+    // (kept within ±0.035 s, so it stays inside the hands and doesn't blend in the fall before or the flight after)
+    let k = i - 1;
+    for (let j = Math.max(1, i - 2); j <= Math.min(n - 2, i + 1); j++) if (p[j].y < p[k].y) k = j;
+    k = clamp(k, 1, n - 2);
+    let lo = k - 1, hi = k + 1;
+    while (lo > 0 && p[k].t - p[lo - 1].t <= 0.035) lo--;
+    while (hi < n - 1 && p[hi + 1].t - p[k].t <= 0.035) hi++;
+    const span = Math.max(p[k].t - p[lo].t, p[hi].t - p[k].t), s = [], v = [];
+    for (let j = lo; j <= hi; j++) { s.push((p[j].t - p[k].t) / span); v.push(p[j].y); }
+    const c = quad(s, v);
+    let t, y;
+    if (c && c[2] > 0) {
+      const u = clamp(-c[1] / (2 * c[2]), (p[k - 1].t - p[k].t) / span, (p[k + 1].t - p[k].t) / span);
+      t = p[k].t + u * span; y = c[0] + c[1] * u + c[2] * u * u;
+    } else {
+      const f = vy[i - 1] / (vy[i - 1] - vy[i]);   // fall back to where the velocity estimate crosses zero
+      t = p[i - 1].t + f * (p[i].t - p[i - 1].t); y = p[i - 1].y + f * (p[i].y - p[i - 1].y);
+    }
+    const a = t < p[k].t ? k - 1 : k, f = clamp((t - p[a].t) / (p[a + 1].t - p[a].t), 0, 1);
+    return { i, t, x: p[a].x + f * (p[a + 1].x - p[a].x), y };
   }
   return null;
+}
+
+/* ---------- ball center: fit the ball's round outline near a point (edge-direction circle vote) ---------- */
+const ballRpx = () => { const f = frameOf(); return f ? BALL_R / f.mpp : S.vw / 120; };
+const SNAP_MIN = 0.3;   // how much of a full, clear outline must be found to trust the center
+/* the ball's size in this clip, from points already marked (so a ball partly hidden by hands still gives its true center) */
+function knownR() {
+  const rs = S.pts.filter(q => q.r).map(q => q.r).sort((a, b) => a - b);
+  return rs.length >= 3 ? rs[rs.length >> 1] : 0;
+}
+function ballCenter(seed, rGuess) {
+  const rk = knownR(), r0 = Math.max(3, rk || rGuess || ballRpx());
+  const rMin = Math.max(2.5, r0 * (rk ? 0.88 : 0.6)), rMax = Math.max(rMin + 1.5, r0 * (rk ? 1.12 : 1.5));
+  const reach = Math.max(4, r0 * 1.3), hw = Math.ceil(reach + rMax + 2);
+  const sx0 = Math.round(seed.x), sy0 = Math.round(seed.y);
+  const x0 = Math.max(0, sx0 - hw), y0 = Math.max(0, sy0 - hw), x1 = Math.min(S.vw, sx0 + hw + 1), y1 = Math.min(S.vh, sy0 + hw + 1);
+  const w = x1 - x0, h = y1 - y0;
+  if (w < 9 || h < 9) return null;
+  const d = fctx.getImageData(x0, y0, w, h).data;
+  // Sobel gradient on each color channel, keeping the strongest (a yellow-and-blue ball has edges in color, not just brightness)
+  const gx = new Float32Array(w * h), gy = new Float32Array(w * h), mg = new Float32Array(w * h);
+  const ms = [];
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    let best = 0, bx = 0, by = 0;
+    for (let c = 0; c < 3; c++) {
+      const a = (xx, yy) => d[((y + yy) * w + x + xx) * 4 + c];
+      const ex = a(1, -1) + 2 * a(1, 0) + a(1, 1) - a(-1, -1) - 2 * a(-1, 0) - a(-1, 1);
+      const ey = a(-1, 1) + 2 * a(0, 1) + a(1, 1) - a(-1, -1) - 2 * a(0, -1) - a(1, -1);
+      const m = ex * ex + ey * ey;
+      if (m > best) { best = m; bx = ex; by = ey; }
+    }
+    const k = y * w + x, m = Math.sqrt(best);
+    gx[k] = bx; gy[k] = by; mg[k] = m; ms.push(m);
+  }
+  ms.sort((a, b) => a - b);
+  const top = ms[Math.floor(ms.length * 0.97)] || 0;
+  if (top < 30) return null;   // flat image: nothing to fit
+  const thr = top * 0.2, acc = new Float32Array(w * h);
+  // each edge pixel votes for centers one radius away along its edge direction (both ways: ball may be lighter or darker)
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const k = y * w + x, m = mg[k];
+    if (m < thr) continue;
+    const ux = gx[k] / m, uy = gy[k] / m, wt = Math.min(m, top) / top;
+    for (let rr = rMin; rr <= rMax; rr += 0.75) for (const sg of [-1, 1]) {
+      const cx = Math.round(x + sg * ux * rr), cy = Math.round(y + sg * uy * rr);
+      if (cx >= 0 && cy >= 0 && cx < w && cy < h) acc[cy * w + cx] += wt;
+    }
+  }
+  const sm = (x, y) => { let v = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const xx = x + i, yy = y + j; if (xx >= 0 && yy >= 0 && xx < w && yy < h) v += acc[yy * w + xx]; } return v; };
+  const px = seed.x - x0, py = seed.y - y0;
+  let bv = -1, bx = 0, by = 0;
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    if (Math.hypot(x - px, y - py) > reach) continue;
+    const v = sm(x, y);
+    if (v > bv) { bv = v; bx = x; by = y; }
+  }
+  if (bv <= 0) return null;
+  // sub-pixel: weighted centroid of the smoothed votes around the peak
+  let sw = 0, sx = 0, sy = 0;
+  const base = Math.min(sm(bx - 1, by), sm(bx + 1, by), sm(bx, by - 1), sm(bx, by + 1), sm(bx - 1, by - 1), sm(bx + 1, by + 1), sm(bx - 1, by + 1), sm(bx + 1, by - 1));
+  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const v = sm(bx + i, by + j) - base; if (v > 0) { sw += v; sx += v * i; sy += v * j; } }
+  const cx = bx + (sw ? sx / sw : 0), cy = by + (sw ? sy / sw : 0);
+  // radius: where edges facing the center are strongest; confidence: how much of that circle is outlined
+  const bins = new Float32Array(Math.ceil((rMax - rMin) / 0.5) + 2);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const k = y * w + x, m = mg[k];
+    if (m < thr) continue;
+    const dx = x - cx, dy = y - cy, dd = Math.hypot(dx, dy);
+    if (dd < rMin - 0.5 || dd > rMax + 0.5) continue;
+    bins[clamp(Math.round((dd - rMin) / 0.5), 0, bins.length - 1)] += Math.min(m, top) / top * Math.abs((gx[k] * dx + gy[k] * dy) / (m * dd));
+  }
+  let bi = 0;
+  for (let i = 1; i < bins.length; i++) if (bins[i] + (bins[i - 1] || 0) + (bins[i + 1] || 0) > bins[bi] + (bins[bi - 1] || 0) + (bins[bi + 1] || 0)) bi = i;
+  const r = rMin + bi * 0.5;
+  const ring = (bins[bi] + (bins[bi - 1] || 0) + (bins[bi + 1] || 0)) / (2 * Math.PI * r);
+  return { x: x0 + cx, y: y0 + cy, r, conf: ring };
 }
 function analyze() {
   if (!S.vw) return { why: 'Start the live camera or load a video.' };
@@ -318,8 +428,18 @@ function analyze() {
   const p = S.pts.map(q => ({ t: q.t, ...toM(q, f) })).sort((a, b) => a.t - b.t);
   if (p.length < 3) return { why: 'Mark the ball: a few frames coming down into the setter\'s hands, through the hands, then its flight.', f };
   const rel = findRelease(p);
-  let fl = p.slice(rel ? rel.i + 1 : 0);
+  let fl = p.slice(rel ? rel.i : 0);
   const lockG = set.lockg && !set.slow;
+  // the ball is still in the hands for a moment after it turns upward: fit the flight on points clearly
+  // out of the hands, then add back earlier points only while they sit on that same path
+  const late = rel ? fl.filter(q => q.t > rel.t + 0.07) : [];
+  const F0 = late.length >= 6 ? fit(late, lockG) : null;
+  if (F0) {
+    const early = fl.filter(q => q.t <= rel.t + 0.07), tol = Math.max(2.5 * F0.rms, 0.015);
+    let j = early.length;
+    while (j > 0 && early[j - 1].t > rel.t && F0.res(early[j - 1]) <= tol) j--;
+    fl = [...early.slice(j), ...late];
+  } else fl = fl.filter(q => !rel || q.t > rel.t);
   let F = fit(fl, lockG);
   for (let k = 0; F && k < 4 && fl.length > 4; k++) {
     if (F.res(fl[0]) > Math.max(2.5 * F.rms, 0.03)) { fl = fl.slice(1); F = fit(fl, lockG); } else break;
@@ -372,8 +492,8 @@ function showResults(R) {
     cell(`${(Math.abs(R.xT - (R.rel ? R.rel.x : R.F.X(R.tRel))) / FT).toFixed(1)} ft`, 'Distance along the net')
   ].join('');
   const notes = [];
-  notes.push(R.rel ? `Release found where the ball turned upward, at ${R.tRel.toFixed(3)} s in the clip.`
-    : 'No turn from down to up was found, so timing starts at the first marked point. Mark a few frames of the ball coming down into the setter\'s hands.');
+  notes.push(R.rel ? `Timer starts where the ball's center changed from moving down to moving up, at ${R.tRel.toFixed(3)} s in the clip.`
+    : 'No change from moving down to moving up was found, so timing starts at the first marked point. Mark a few frames of the ball coming down into the setter\'s hands.');
   if (R.ext) notes.push('The target is past the last tracked point, so that part is extrapolated. Track further.');
   if (set.slow) notes.push(`Slow-motion factor ×${R.k.toFixed(1)} (from gravity).`);
   else if (!set.lockg) notes.push(R.gReal > 8.3 && R.gReal < 11.3
@@ -435,16 +555,31 @@ function render() {
       ctx.strokeStyle = '#7ee0a1'; ctx.lineWidth = 2.5; ctx.stroke();
       if (R.T) dot(toPx(F.X(R.T.t), F.Y(R.T.t), f), 7, null, '#ffd23f');
     }
-    if (R.rel) { const q = toPx(R.rel.x, R.rel.y, f); dot(q, 10, null, '#ff3b5c'); label({ x: q.x, y: q.y + 34 / s }, 'release', '#ff3b5c'); }
+    if (R.rel) { const q = toPx(R.rel.x, R.rel.y, f); dot(q, 10, null, '#ff3b5c'); label({ x: q.x, y: q.y + 34 / s }, 'timer starts', '#ff3b5c'); }
   }
   for (const k of ['L', 'R']) if (S.cal[k]) { dot(S.cal[k], 7, null, '#ffd23f'); dot(S.cal[k], 2, '#ffd23f'); }
   if (!S.live) {
     const now = ft(S.frame);
-    for (const q of S.pts) { const cur = Math.abs(q.t - now) < 1e-6; dot(q, cur ? 6 : 3.5, cur ? '#ff3b5c' : '#ffd23f', 'rgba(0,0,0,.6)'); }
+    for (const q of S.pts) {
+      const cur = Math.abs(q.t - now) < 1e-6;
+      if (cur && q.r) ring(q, q.r, '#ff3b5c');
+      else dot(q, cur ? 6 : 3.5, cur ? '#ff3b5c' : '#ffd23f', 'rgba(0,0,0,.6)');
+    }
   }
-  if (S.touch) loupe(S.touch);
+  const pv = S.touch && S.mode === 'B' && !S.live && set.snap ? ballCenter(S.touch) : null;
+  S.preview = pv && pv.conf >= SNAP_MIN ? pv : null;
+  if (S.preview) ring(S.preview, S.preview.r, '#7ee0a1');
+  if (S.touch) loupe(S.touch, S.preview);
 }
-function loupe(q) {
+/* the ball's outline and its center lines, so you can see what is being tracked */
+function ring(q, r, color) {
+  const { s } = view, x = q.x * s, y = q.y * s, rr = Math.max(4, r * s), ext = rr + 6;
+  ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,.6)';
+  ctx.beginPath(); ctx.arc(x, y, rr + 1.5, 0, 7); ctx.stroke();
+  ctx.strokeStyle = color;
+  ctx.beginPath(); ctx.arc(x, y, rr, 0, 7); ctx.moveTo(x - ext, y); ctx.lineTo(x + ext, y); ctx.moveTo(x, y - ext); ctx.lineTo(x, y + ext); ctx.stroke();
+}
+function loupe(q, c) {
   const { s } = view, size = Math.min(140, view.w * 0.35), zoom = 4, src = size / (s * zoom);
   const left = q.x * s > view.w / 2 ? 10 : view.w - size - 10, top = 10;
   const sw = Math.min(src, S.vw), sh = Math.min(src, S.vh);
@@ -459,6 +594,13 @@ function loupe(q) {
   ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.arc(left + size / 2, top + size / 2, size / 2, 0, 7); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(cx - 12, cy); ctx.lineTo(cx + 12, cy); ctx.moveTo(cx, cy - 12); ctx.lineTo(cx, cy + 12); ctx.stroke();
+  if (c) {
+    const bx = left + (c.x - sx) * z, by = top + (c.y - sy) * z, br = c.r * z;
+    ctx.save(); ctx.beginPath(); ctx.arc(left + size / 2, top + size / 2, size / 2, 0, 7); ctx.clip();
+    ctx.strokeStyle = '#7ee0a1'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(bx, by, br, 0, 7); ctx.moveTo(bx - br - 6, by); ctx.lineTo(bx + br + 6, by); ctx.moveTo(bx, by - br - 6); ctx.lineTo(bx, by + br + 6); ctx.stroke();
+    ctx.restore();
+  }
 }
 
 /* ---------- reviewing a clip ---------- */
@@ -627,16 +769,19 @@ cv.addEventListener('pointermove', e => { if (S.touch) { S.touch = pos(e); if (!
 cv.addEventListener('pointerup', () => { if (!S.touch) return; const q = S.touch; S.touch = null; commit(q); });
 cv.addEventListener('pointercancel', () => { S.touch = null; render(); });
 
-function addPoint(t, x, y) {
+function addPoint(t, x, y, r) {
   S.pts = S.pts.filter(q => Math.abs(q.t - t) > 1e-6);
-  S.pts.push({ t, x, y }); S.pts.sort((a, b) => a.t - b.t);
+  S.pts.push(r ? { t, x, y, r } : { t, x, y }); S.pts.sort((a, b) => a.t - b.t);
   S.hist.push(t);
 }
 function commit(q) {
   if (S.mode === 'L') { S.cal.L = q; setMode(S.cal.R ? 'B' : 'R'); render(); return; }
   if (S.mode === 'R') { S.cal.R = q; setMode('B'); render(); return; }
   if (S.live) { msg('Press Review last set first, then mark the ball.'); render(); return; }
-  addPoint(ft(S.frame), q.x, q.y);
+  const c = set.snap ? ballCenter(q) : null;   // use the ball's center, not exactly where the finger landed
+  if (c && c.conf >= SNAP_MIN) { addPoint(ft(S.frame), c.x, c.y, c.r); msg(''); }
+  else { addPoint(ft(S.frame), q.x, q.y); if (set.snap) msg('Couldn\'t find the ball\'s outline there, so the point is where you tapped.'); }
+  S.preview = null;
   goTo(S.frame + +set.jump);
 }
 function setMode(m) {
@@ -645,7 +790,7 @@ function setMode(m) {
   const chk = frameOf() ? ' The red-and-white ticks should end at the antenna tips; if not, re-tap.' : '';
   $('hint').innerHTML = m === 'L' ? 'Tap where the <b>left antenna meets the top of the net</b>. Hold and slide to fine-tune; the magnifier shows the exact spot.'
     : m === 'R' ? 'Tap where the <b>right antenna meets the top of the net</b>.' + chk
-    : 'Tap the <b>middle of the ball</b> as it comes down into the setter\'s hands, through the hands, and after; the video jumps ahead after each tap. Once it\'s clear of the hands, press Auto-track.' + chk;
+    : 'Tap the <b>ball</b> as it comes down into the setter\'s hands, through the hands, and after; the app finds its center from its outline and the video jumps ahead after each tap. Once it\'s clear of the hands, press Auto-track.' + chk;
 }
 document.querySelectorAll('[data-m]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.m)));
 const msg = t => { $('msg').textContent = t; };
@@ -656,7 +801,28 @@ async function autoTrack() {
   if (S.live || !S.n) { msg('Review a clip first.'); return; }
   const t0 = ft(S.frame), start = S.pts.find(q => Math.abs(q.t - t0) < 1e-6);
   if (!start) { msg('First choose Ball and tap the ball on this frame, then press Auto-track.'); setMode('B'); return; }
-  S.tracking = true; $('track').textContent = 'Stop tracking'; msg('Tracking…');
+  S.tracking = true; $('track').textContent = 'Stop tracking';
+  // first fill every frame skipped between your taps (through the hands), finding the ball's center on each,
+  // so the moment it turns upward is measured frame by frame
+  const iOf = q => Math.round(q.t * fps() - 0.5), startI = S.frame;
+  let filled = 0;
+  if (set.snap) {
+    msg('Finding the ball between your taps…');
+    const marked = S.pts.filter(q => iOf(q) <= startI);
+    for (let a = marked.length - 2; a >= 0 && S.tracking; a--) {
+      const A = marked[a], B = marked[a + 1], ia = iOf(A), ib = iOf(B);
+      if (ib - ia < 2 || ib - ia > 10) continue;
+      for (let j = ia + 1; j < ib && S.tracking; j++) {
+        const u = (j - ia) / (ib - ia), seed = { x: A.x + u * (B.x - A.x), y: A.y + u * (B.y - A.y) };
+        await show(j);
+        const c = ballCenter(seed);
+        if (c && c.conf >= SNAP_MIN && Math.hypot(c.x - seed.x, c.y - seed.y) < Math.max(4, ballRpx())) { addPoint(ft(j), c.x, c.y, c.r); filled++; }
+      }
+    }
+    await show(startI);
+  }
+  if (!S.tracking) { $('track').textContent = 'Auto-track from this frame'; msg(`Stopped. Filled ${filled} frames between your taps.`); render(); return; }
+  msg('Tracking…');
   const W = Math.min(640, S.vw), sc = W / S.vw, H = Math.round(S.vh * sc);
   const wc = document.createElement('canvas'); wc.width = W; wc.height = H;
   const wx = wc.getContext('2d', { willReadFrequently: true });
@@ -713,19 +879,22 @@ async function autoTrack() {
     const R = vel ? Math.max(r * 2, Math.hypot(vel.x, vel.y) * 0.8 + r * 1.5) : r * 6;
     const b = search(g, T, pred.x, pred.y, R);
     if (b.s < 0.5) { why = 'Lost the ball. Tap it on this frame and press Auto-track again.'; break; }
-    const nv = { x: b.fx - prev.x, y: b.fy - prev.y };
+    let cx = b.fx, cy = b.fy, cr = 0;
+    const c = ballCenter({ x: b.fx / sc, y: b.fy / sc }, r / sc);
+    if (c && c.conf >= SNAP_MIN && Math.hypot(c.x * sc - b.fx, c.y * sc - b.fy) < r) { cx = c.x * sc; cy = c.y * sc; cr = c.r; }
+    const nv = { x: cx - prev.x, y: cy - prev.y };
     if (vel && added >= 3 && Math.hypot(nv.x - vel.x, nv.y - vel.y) > Math.max(r * 1.5, 0.5 * Math.hypot(vel.x, vel.y))) { why = 'Lost the ball. Tap it on this frame and press Auto-track again.'; break; }
-    vel = nv; prev = { x: b.fx, y: b.fy };
+    vel = nv; prev = { x: cx, y: cy };
     if (b.x <= h + 1 || b.y <= h + 1 || b.x >= W - h - 2 || b.y >= H - h - 2) { why = 'Ball left the frame.'; break; }
-    addPoint(ft(i), b.fx / sc, b.fy / sc); added++;
-    const np = patch(g, b.x, b.y);
+    addPoint(ft(i), cx / sc, cy / sc, cr); added++;
+    const np = patch(g, Math.round(cx), Math.round(cy));
     for (let k = 0; k < tpl.length; k++) tpl[k] = 0.7 * tpl[k] + 0.3 * np[k];
     T = prep(tpl);
     render();
   }
   if (!S.tracking) why = 'Stopped.';
   S.tracking = false; $('track').textContent = 'Auto-track from this frame';
-  msg(`${why} Added ${added} points. Step back through the frames to check them, and re-tap any that drifted.`);
+  msg(`${why} Added ${added} points${filled ? ` and filled ${filled} frames between your taps` : ''}. Step back through the frames to check them, and re-tap any that drifted.`);
   render();
 }
 $('track').addEventListener('click', autoTrack);
@@ -749,20 +918,20 @@ function save() { try { localStorage.setItem(KEY, JSON.stringify(set)); } catch 
 function apply() {
   const n = (+set.net).toFixed(2); $('net').value = n; if ($('net').value !== n) $('net').value = '2.43';
   $('gap').value = (set.gap / FT).toFixed(2); $('fps').value = String(set.fps); $('buf').value = String(set.buf);
-  $('slow').checked = set.slow; $('lockg').checked = set.lockg; $('lockg').disabled = set.slow;
+  $('slow').checked = set.slow; $('lockg').checked = set.lockg; $('lockg').disabled = set.slow; $('snap').checked = set.snap;
   $('tgt').value = set.tgt; $('side').value = set.side; $('refFt').value = set.refFt; $('refIn').value = set.refIn; $('jump').value = String(set.jump);
 }
 function onSetting() {
   const oldFps = fps(), t = ft(S.frame);
   set.net = +$('net').value; set.gap = clamp((+$('gap').value || 29.53) * FT, 3, 12); set.fps = +$('fps').value; set.buf = +$('buf').value;
-  set.slow = $('slow').checked; set.lockg = $('lockg').checked; set.jump = +$('jump').value;
+  set.slow = $('slow').checked; set.lockg = $('lockg').checked; set.snap = $('snap').checked; set.jump = +$('jump').value;
   set.tgt = clamp(+$('tgt').value || 0, 0, 29); set.side = $('side').value;
   set.refFt = clamp(Math.round(+$('refFt').value || 0), 0, 15); set.refIn = clamp(+$('refIn').value || 0, 0, 11.99);
   $('lockg').disabled = set.slow; save();
   if (S.vw && !S.live && fps() !== oldFps) { S.n = Math.max(1, Math.floor(S.dur * fps())); S.frame = clamp(Math.round(t * fps() - 0.5), 0, S.n - 1); syncScrub(); }
   if (!S.live) render();
 }
-for (const id of ['net', 'fps', 'buf', 'slow', 'lockg', 'jump', 'side']) $(id).addEventListener('input', onSetting);
+for (const id of ['net', 'fps', 'buf', 'slow', 'lockg', 'snap', 'jump', 'side']) $(id).addEventListener('input', onSetting);
 for (const id of ['gap', 'tgt', 'refFt', 'refIn']) { $(id).addEventListener('change', () => { onSetting(); apply(); }); $(id).addEventListener('input', onSetting); }
 new ResizeObserver(() => { layout(); if (!S.live) render(); }).observe($('stage'));
 
