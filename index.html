@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Set tracker</title>
+<meta name="claude:search" content="A volleyball set analyzer. Point a phone camera at the net or load a video, tap the two antennas to calibrate, and the page finds when the ball leaves the setter's hands and times its flight to a target point near the antenna. It reports the time, the ball's height in inches above or below a reference height, plus angles and speed, with the fitted ball path drawn over the frame. Works like a video-analysis or ball-tracking coaching app with a rolling live-camera buffer.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f6fb,#0d1526);--card:light-dark(#ffffff,#16213a);--ink:light-dark(#0f1b33,#eef2fb);--mute:light-dark(#55617a,#9aa7c2);--line:light-dark(#dbe1ee,#26324f);--blue:light-dark(#1f56d8,#3b74f0);--band:light-dark(#1f56d8,#13306f);--court:#ff7a3d;--ball:#ffd23f}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.big{font-family:"Barlow Condensed",Barlow,sans-serif;line-height:1.05}
+button,select,input,.btn{font:inherit;font-size:16px}
+.btn,button{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-align:center}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--ball);outline-offset:2px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.primary{background:var(--court);border-color:var(--court);color:#1b0d05;font-weight:600}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{background:var(--band);color:#fff;padding:12px 16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.top h1{margin:0;font-size:32px;flex:1 1 220px}
+.top small{display:block;font:500 14px Barlow,sans-serif;opacity:.85}
+.top .btn{border-color:rgba(255,255,255,.5);background:transparent;color:#fff}
+.top .primary{background:var(--court);border-color:var(--court);color:#1b0d05}
+</style>
+<header class="top">
+  <h1>Set tracker<small>Release-to-target time and height of a volleyball set</small></h1>
+  <button id="live" class="primary">Live camera</button>
+  <label class="btn" for="file">Load video</label>
+  <input id="file" class="sr" type="file" accept="video/*">
+</header>
+
+<style>
+.app{display:grid;gap:16px;padding:12px;max-width:1300px;margin:0 auto}
+@media(min-width:900px){.app{grid-template-columns:minmax(0,1.7fr) minmax(300px,1fr);align-items:start}.stagecol{position:sticky;top:8px}}
+.stage{background:#0a1020;border-radius:14px;overflow:hidden;display:flex;justify-content:center;position:relative}
+#cv{display:block;touch-action:none;cursor:crosshair}
+.empty{padding:20px 16px;color:#dfe6f5;text-align:center;width:100%}
+.empty svg{width:100%;max-width:640px;height:auto}
+.empty p{margin:8px auto 0;max-width:54ch;color:#b9c4dc}
+.bar{display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap}
+.bar input[type=range]{flex:1 1 140px;accent-color:var(--blue);height:44px}
+.bar button{padding:0 10px;font-weight:600}
+.rec{display:inline-flex;align-items:center;gap:8px;font-weight:600;flex:1 1 200px}
+.rec::before{content:"";width:12px;height:12px;border-radius:50%;background:#ff3b5c;animation:blink 1.2s infinite}
+@keyframes blink{50%{opacity:.25}}
+.time{font-variant-numeric:tabular-nums;font-size:14px;color:var(--mute)}
+.modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px}
+.modes button[aria-pressed=true]{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+.hint{margin:8px 2px 0;color:var(--mute);font-size:15px}
+.hint b{color:var(--ink)}
+.warn{margin:8px 0 0;padding:10px 12px;border-radius:10px;background:light-dark(#fff1e8,#3a2216);font-size:15px}
+</style>
+<main class="app">
+<section class="stagecol">
+  <div class="stage" id="stage">
+    <div class="empty" id="empty">
+      <svg viewBox="0 0 600 270" role="img" aria-label="Camera view of the net with both antennas, the set's arc from the setter to a target point 3 feet inside the right antenna, and a reference height line">
+        <rect x="0" y="230" width="600" height="40" fill="#ff7a3d" opacity=".85"/>
+        <line x1="70" y1="120" x2="70" y2="230" stroke="#8fa0c4" stroke-width="5"/>
+        <line x1="530" y1="120" x2="530" y2="230" stroke="#8fa0c4" stroke-width="5"/>
+        <path d="M90 150v52M150 150v52M210 150v52M270 150v52M330 150v52M390 150v52M450 150v52M90 176h420" stroke="#c9d3ea" opacity=".35"/>
+        <rect x="88" y="146" width="424" height="7" fill="#fff"/>
+        <g stroke-width="5"><line x1="92" y1="146" x2="92" y2="104" stroke="#fff"/><line x1="508" y1="146" x2="508" y2="104" stroke="#fff"/>
+        <path d="M92 146v-8M92 130v-8M92 114v-8M508 146v-8M508 130v-8M508 114v-8" stroke="#e23b3b"/></g>
+        <line x1="466" y1="20" x2="466" y2="230" stroke="#ffd23f" stroke-width="2" stroke-dasharray="6 6"/>
+        <text x="472" y="34" fill="#ffd23f" font-size="16" font-weight="700">target</text>
+        <line x1="420" y1="113" x2="512" y2="113" stroke="#ff7a3d" stroke-width="2" stroke-dasharray="4 4"/>
+        <text x="418" y="108" fill="#ff7a3d" font-size="14" text-anchor="end">8′ 6″</text>
+        <path d="M150 150 Q 300 -40 466 100 L 490 128" fill="none" stroke="#7ee0a1" stroke-width="3"/>
+        <circle cx="150" cy="150" r="10" fill="none" stroke="#ff3b5c" stroke-width="3"/>
+        <text x="150" y="176" fill="#fff" font-size="14" text-anchor="middle">release</text>
+        <circle cx="300" cy="56" r="11" fill="#ffd23f" stroke="#1f56d8" stroke-width="3"/>
+        <text x="300" y="222" fill="#fff" font-size="15" text-anchor="middle">tap where each antenna meets the net: they're 29′ 6″ apart</text>
+      </svg>
+      <p>Put the phone on a tripod, turned sideways, with both antennas in view. Press <b>Live camera</b> to keep a rolling buffer, or <b>Load video</b> to open a clip.</p>
+      <p class="warn" id="camWarn" hidden></p>
+    </div>
+    <canvas id="cv" hidden></canvas>
+  </div>
+  <div class="bar" id="liveBar" hidden>
+    <span class="rec" id="bufTxt">Buffering</span>
+    <button id="review" class="primary">Review last set</button>
+  </div>
+  <div class="bar" id="scrubBar">
+    <button id="b10" aria-label="Back 10 frames">−10</button>
+    <button id="b1" aria-label="Back 1 frame">−1</button>
+    <input id="seek" type="range" min="0" max="0" value="0" aria-label="Frame">
+    <button id="f1" aria-label="Forward 1 frame">+1</button>
+    <button id="f10" aria-label="Forward 10 frames">+10</button>
+  </div>
+  <div class="bar" id="clipBar" hidden>
+    <button id="clipPrev">Earlier clip</button>
+    <button id="clipLast">Latest clip</button>
+    <button id="goLive">Back to live</button>
+  </div>
+  <div class="time" id="time">No video yet</div>
+  <div class="modes" role="group" aria-label="What a tap sets">
+    <button data-m="L">Left antenna</button>
+    <button data-m="R">Right antenna</button>
+    <button data-m="B">Ball</button>
+  </div>
+  <p class="hint" id="hint"></p>
+</section>
+
+<style>
+.panel{display:grid;gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.card h2{margin:0 0 10px;font-size:24px}
+.res{background:var(--band);color:#fff;border:0}
+.res .big{font-size:52px;font-weight:700;margin:0}
+.res .lbl{font-size:15px;opacity:.9}
+.hero{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px;margin-top:12px}
+.stats div{border-top:1px solid rgba(255,255,255,.25);padding-top:6px}
+.stats b{display:block;font:700 26px "Barlow Condensed",sans-serif}
+.stats span{font-size:14px;opacity:.85}
+.note{font-size:14px;margin:12px 0 0;opacity:.92}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+.row button{flex:1 1 auto}
+.field{display:grid;gap:4px;margin-top:10px}
+.field label,.field .l{font-size:15px;color:var(--mute)}
+.field select,.field input{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 10px;width:100%}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.chk{display:flex;gap:10px;align-items:flex-start;margin-top:12px;font-size:15px}
+.chk input{width:22px;height:22px;margin-top:2px;accent-color:var(--blue);flex:none}
+.msg{font-size:15px;margin:10px 0 0;color:var(--mute)}
+details{font-size:15px}details summary{cursor:pointer;font-weight:600;min-height:32px}
+details li{margin:4px 0}
+</style>
+<aside class="panel">
+  <section class="card res" aria-live="polite">
+    <div class="hero">
+      <div><div class="lbl" id="tLbl">Release → target</div><p class="big" id="rT">–</p></div>
+      <div><div class="lbl" id="hLbl">Height vs 8′ 6″</div><p class="big" id="rH">–</p></div>
+    </div>
+    <div class="stats" id="stats"></div>
+    <p class="note" id="rNote">Start the live camera or load a video.</p>
+  </section>
+
+  <section class="card">
+    <h2>Target and height</h2>
+    <div class="field">
+      <label for="tgt">Target: feet in from the antenna</label>
+      <input id="tgt" type="number" inputmode="decimal" step="0.5" min="0" max="29" value="3">
+    </div>
+    <div class="field">
+      <label for="side">Which antenna</label>
+      <select id="side"><option value="auto">The one the set goes toward</option><option value="L">Left antenna</option><option value="R">Right antenna</option></select>
+    </div>
+    <div class="field">
+      <span class="l" id="refL">Nominal height at the target (off the floor)</span>
+      <div class="pair" role="group" aria-labelledby="refL">
+        <input id="refFt" type="number" inputmode="numeric" min="0" max="15" step="1" value="8" aria-label="Feet">
+        <input id="refIn" type="number" inputmode="decimal" min="0" max="11.5" step="0.5" value="6" aria-label="Inches">
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Ball points</h2>
+    <div class="row"><button id="track" class="primary">Auto-track from this frame</button></div>
+    <div class="row" style="margin-top:8px">
+      <button id="undo">Undo</button>
+      <button id="clear">Clear</button>
+      <button id="cutB">Delete earlier</button>
+      <button id="cutA">Delete later</button>
+    </div>
+    <p class="msg" id="msg"></p>
+    <div class="field">
+      <label for="jump">After each tap, jump ahead</label>
+      <select id="jump"><option value="1">1 frame</option><option value="2">2 frames</option><option value="3">3 frames</option><option value="4">4 frames</option><option value="8">8 frames</option></select>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Setup</h2>
+    <div class="field">
+      <label for="buf">Live camera keeps the last</label>
+      <select id="buf"><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="180">3 minutes</option></select>
+    </div>
+    <div class="field">
+      <label for="net">Net height</label>
+      <select id="net"><option value="2.43">7′ 11⅝″ (men, boys)</option><option value="2.24">7′ 4⅛″ (women, girls)</option><option value="2.35">7′ 8½″</option><option value="2.13">7′ 0″</option><option value="2.00">6′ 6¾″</option></select>
+    </div>
+    <div class="field">
+      <label for="gap">Distance between antennas (feet)</label>
+      <input id="gap" type="number" inputmode="decimal" step="0.01" min="10" max="40" value="29.53">
+    </div>
+    <div class="field">
+      <label for="fps">Video frame rate</label>
+      <select id="fps"><option value="0">Auto</option><option value="24">24 fps</option><option value="25">25 fps</option><option value="30">30 fps</option><option value="60">60 fps</option><option value="120">120 fps</option><option value="240">240 fps</option></select>
+    </div>
+    <label class="chk"><input id="slow" type="checkbox"><span>Slow-motion clip: work out the real timing from gravity</span></label>
+    <label class="chk"><input id="lockg" type="checkbox"><span>Assume exact gravity (steadier with only a few points)</span></label>
+  </section>
+
+  <section class="card">
+    <details>
+      <summary>How to film and measure</summary>
+      <ol>
+        <li>Put the phone on a tripod, turned sideways, 25–40 feet back from the net and about level with it, so both antennas are in view.</li>
+        <li>Press <b>Live camera</b>. It keeps only the last few minutes in memory; nothing is saved to your phone.</li>
+        <li>Tap where each antenna meets the top of the net. The red-and-white ticks should end at the antenna tips. The camera can't move after this.</li>
+        <li>After a set, press <b>Review last set</b>, scrub to where the ball is coming down into the setter's hands, choose <b>Ball</b> and tap it. Tap a few frames through the hands, then press <b>Auto-track</b> once the ball is clear.</li>
+        <li>The app finds the moment the ball turns from going down to going up. That's the release, and the timer runs from there to the target.</li>
+      </ol>
+      <p>Angles hold up well if the camera faces the net squarely. Heights and distances assume the ball travels close to the net's plane. A set 3 ft off the net, filmed from 30 ft, reads about 10% too big.</p>
+    </details>
+  </section>
+</aside>
+</main>
+<video id="vid" playsinline muted preload="auto" style="position:absolute;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none"></video>
+<video id="cam" playsinline muted autoplay style="position:absolute;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none"></video>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const vid = $('vid'), cam = $('cam'), cv = $('cv'), ctx = cv.getContext('2d');
+const fc = document.createElement('canvas'), fctx = fc.getContext('2d', { willReadFrequently: true });
+const hasRVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+const G = 9.81, ANT = 0.8, BALL_R = 0.105, FT = 0.3048, IN = 0.0254;
+
+const S = {
+  vw: 0, vh: 0, dur: 0, autoFps: 0, frame: 0, n: 0, mode: 'L', live: false,
+  cal: { L: null, R: null }, pts: [], hist: [], tracking: false, touch: null
+};
+const set = { net: 2.43, gap: 9, fps: 0, slow: false, lockg: false, tgt: 3, side: 'auto', refFt: 8, refIn: 6, jump: 2, buf: 180 };
+
+const fps = () => +set.fps || S.autoFps || 30;
+const ft = i => (i + 0.5) / fps();
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ref = () => (+set.refFt * 12 + +set.refIn) * IN;
+const ftIn = m => { const t = Math.round(Math.abs(m) / IN); return `${Math.floor(t / 12)}′ ${t % 12}″`; };
+const sgnIn = m => { const v = m / IN, r = Math.round(v * 2) / 2; return `${r > 0 ? '+' : r < 0 ? '−' : ''}${Math.abs(r).toFixed(1).replace(/\.0$/, '')} in`; };
+const mph = v => `${(v * 2.23694).toFixed(1)} mph`;
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+/* ---------- calibration: antenna net-top points -> meters in the net plane ---------- */
+function frameOf() {
+  const a = S.cal.L, b = S.cal.R;
+  if (!a || !b) return null;
+  const [l, r] = a.x <= b.x ? [a, b] : [b, a];
+  const dx = r.x - l.x, dy = r.y - l.y, len = Math.hypot(dx, dy);
+  if (len < 20) return null;
+  return { o: l, ux: dx / len, uy: dy / len, mpp: set.gap / len };
+}
+const toM = (p, f) => { const x = p.x - f.o.x, y = p.y - f.o.y; return { x: (x * f.ux + y * f.uy) * f.mpp, y: (x * f.uy - y * f.ux) * f.mpp }; };
+const toPx = (x, y, f) => { const a = x / f.mpp, b = y / f.mpp; return { x: f.o.x + a * f.ux + b * f.uy, y: f.o.y + a * f.uy - b * f.ux }; };
+
+/* ---------- physics ---------- */
+function lin(s, v) {
+  const n = s.length, sm = s.reduce((a, b) => a + b, 0) / n, vm = v.reduce((a, b) => a + b, 0) / n;
+  let sxx = 0, sxy = 0;
+  for (let i = 0; i < n; i++) { sxx += (s[i] - sm) ** 2; sxy += (s[i] - sm) * (v[i] - vm); }
+  if (sxx < 1e-12) return null;
+  const m = sxy / sxx;
+  return [vm - m * sm, m];
+}
+const det3 = m => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+function quad(s, v) {
+  let S0 = 0, S1 = 0, S2 = 0, S3 = 0, S4 = 0, T0 = 0, T1 = 0, T2 = 0;
+  for (let i = 0; i < s.length; i++) { const x = s[i], x2 = x * x; S0++; S1 += x; S2 += x2; S3 += x2 * x; S4 += x2 * x2; T0 += v[i]; T1 += v[i] * x; T2 += v[i] * x2; }
+  const M = [[S0, S1, S2], [S1, S2, S3], [S2, S3, S4]], T = [T0, T1, T2], d = det3(M);
+  if (Math.abs(d) < 1e-14) return null;
+  return [0, 1, 2].map(c => det3(M.map((row, r) => row.map((val, j) => j === c ? T[r] : val))) / d);
+}
+function fit(p, lockG) {
+  const n = p.length;
+  if (n < 3) return null;
+  const tr = p.reduce((a, q) => a + q.t, 0) / n, s = p.map(q => q.t - tr);
+  const lx = lin(s, p.map(q => q.x));
+  if (!lx) return null;
+  let a, b, c;
+  if (lockG) { c = -G / 2; const l = lin(s, p.map((q, i) => q.y - c * s[i] * s[i])); if (!l) return null; [a, b] = l; }
+  else { const q = quad(s, p.map(q => q.y)); if (!q) return null; [a, b, c] = q; }
+  const F = { tr, x0: lx[0], vx: lx[1], a, b, c, t0: p[0].t, t1: p[n - 1].t };
+  F.X = t => F.x0 + F.vx * (t - tr);
+  F.Y = t => { const u = t - tr; return a + b * u + c * u * u; };
+  F.VY = t => b + 2 * c * (t - tr);
+  F.at = x => Math.abs(F.vx) < 1e-6 ? null : tr + (x - F.x0) / F.vx;
+  F.res = q => Math.hypot(q.x - F.X(q.t), q.y - F.Y(q.t));
+  F.rms = Math.sqrt(p.reduce((acc, q) => acc + F.res(q) ** 2, 0) / n);
+  return F;
+}
+/* first point where the ball turns from going down to going up (lowest point in the setter's hands) */
+function findRelease(p) {
+  for (let i = 1; i < p.length - 1; i++) {
+    const lo = Math.max(0, i - 4), hi = Math.min(p.length - 1, i + 4);
+    let low = true;
+    for (let j = lo; j <= hi; j++) if (p[j].y < p[i].y) { low = false; break; }
+    if (!low) continue;
+    const down = Math.max(...p.slice(lo, i).map(q => q.y)) - p[i].y;
+    const up = Math.max(...p.slice(i + 1, hi + 1).map(q => q.y)) - p[i].y;
+    if (down < 0.03 || up < 0.03) continue;
+    let t = p[i].t;
+    const q = quad([-1, 0, 1].map(k => p[i + k].t - p[i].t), [-1, 0, 1].map(k => p[i + k].y));
+    if (q && q[2] > 0) t = p[i].t + clamp(-q[1] / (2 * q[2]), p[i - 1].t - p[i].t, p[i + 1].t - p[i].t);
+    return { i, t, x: p[i].x, y: p[i].y };
+  }
+  return null;
+}
+function analyze() {
+  if (!S.vw) return { why: 'Start the live camera or load a video.' };
+  const f = frameOf();
+  if (!f) return { why: 'Tap the two antennas where they meet the top of the net.' };
+  if (S.live) return { why: 'Recording. After a set, press Review last set.', f };
+  const p = S.pts.map(q => ({ t: q.t, ...toM(q, f) })).sort((a, b) => a.t - b.t);
+  if (p.length < 3) return { why: 'Mark the ball: a few frames coming down into the setter\'s hands, through the hands, then its flight.', f };
+  const rel = findRelease(p);
+  let fl = p.slice(rel ? rel.i + 1 : 0);
+  const lockG = set.lockg && !set.slow;
+  let F = fit(fl, lockG);
+  for (let k = 0; F && k < 4 && fl.length > 4; k++) {
+    if (F.res(fl[0]) > Math.max(2.5 * F.rms, 0.03)) { fl = fl.slice(1); F = fit(fl, lockG); } else break;
+  }
+  for (let k = 0; F && k < 3 && fl.length > 5; k++) {
+    const rs = fl.map(F.res), med = [...rs].sort((a, b) => a - b)[rs.length >> 1], thr = Math.max(4 * med, 0.06);
+    const kept = fl.filter((q, i) => rs[i] <= thr);
+    if (kept.length === fl.length || kept.length < 4) break;
+    fl = kept; F = fit(fl, lockG);
+  }
+  if (!F) return { why: 'Mark more of the ball\'s flight after it leaves the setter\'s hands (at least 3 points).', f, rel };
+  const gv = -2 * F.c;
+  let k = 1;
+  if (set.slow) { if (gv <= 0) return { why: 'The ball path doesn\'t curve downward, so slow-motion timing can\'t be worked out.', f, F, rel }; k = Math.sqrt(G / gv); }
+  const tRel = rel ? rel.t : F.t0;
+  const side = set.side === 'auto' ? (F.vx >= 0 ? 'R' : 'L') : set.side;
+  const xT = side === 'R' ? set.gap - set.tgt * FT : set.tgt * FT;
+  const tT = F.at(xT);
+  const at = t => { const vx = Math.abs(F.vx) * k, vy = F.VY(t) * k; return { t, ang: Math.atan2(vy, vx) * 180 / Math.PI, spd: Math.hypot(vx, vy), h: F.Y(t) }; };
+  const apex = F.c < 0 ? F.Y(F.tr - F.b / (2 * F.c)) : null;
+  const out = { f, F, k, rel, tRel, side, xT, n: fl.length, gReal: gv * k * k, R0: at(tRel), apex, relH: rel ? rel.y : F.Y(tRel) };
+  if (tT == null || tT < tRel) return { ...out, why: 'The set never reaches the target. Check the target side and distance.' };
+  out.T = at(tT); out.time = (tT - tRel) / k; out.ext = tT > F.t1 + 2 / fps();
+  return out;
+}
+
+/* ---------- results ---------- */
+const deg = a => `${Math.abs(a).toFixed(1)}° ${a >= 0 ? 'up' : 'down'}`;
+function showResults(R) {
+  const net = set.net;
+  $('tLbl').textContent = `Release → ${(+set.tgt).toString()} ft inside ${R.side === 'L' ? 'left' : R.side === 'R' ? 'right' : ''} antenna`.replace('  ', ' ');
+  $('hLbl').textContent = `Height vs ${ftIn(ref())}`;
+  const st = $('stats');
+  if (!R.T) {
+    $('rT').textContent = '–'; $('rH').textContent = '–'; $('rNote').textContent = R.why; st.innerHTML = '';
+    return;
+  }
+  const hT = R.T.h + net;
+  $('rT').textContent = `${R.time.toFixed(3)} s`;
+  $('rH').textContent = sgnIn(hT - ref());
+  const cell = (v, l) => `<div><b>${v}</b><span>${l}</span></div>`;
+  st.innerHTML = [
+    cell(ftIn(hT), 'Ball height at target'),
+    cell(R.apex != null ? ftIn(R.apex + net) : '–', 'Peak height'),
+    cell(deg(R.R0.ang), 'Angle off the hands'),
+    cell(deg(R.T.ang), 'Angle at target'),
+    cell(mph(R.R0.spd), 'Speed off the hands'),
+    cell(mph(R.T.spd), 'Speed at target'),
+    cell(ftIn(R.relH + net), 'Release height'),
+    cell(`${(Math.abs(R.xT - (R.rel ? R.rel.x : R.F.X(R.tRel))) / FT).toFixed(1)} ft`, 'Distance along the net')
+  ].join('');
+  const notes = [];
+  notes.push(R.rel ? `Release found where the ball turned upward, at ${R.tRel.toFixed(3)} s in the clip.`
+    : 'No turn from down to up was found, so timing starts at the first marked point. Mark a few frames of the ball coming down into the setter\'s hands.');
+  if (R.ext) notes.push('The target is past the last tracked point, so that part is extrapolated. Track further.');
+  if (set.slow) notes.push(`Slow-motion factor ×${R.k.toFixed(1)} (from gravity).`);
+  else if (!set.lockg) notes.push(R.gReal > 8.3 && R.gReal < 11.3
+    ? `Check passed: measured gravity ${(R.gReal / FT).toFixed(1)} ft/s² (real is 32.2).`
+    : `Measured gravity is ${(R.gReal / FT).toFixed(1)} ft/s² (should be about 32). Re-check the antenna taps and the frame rate, or turn on slow-motion.`);
+  notes.push(`${R.n} flight points, fit error ${(R.F.rms / IN).toFixed(1)} in.`);
+  $('rNote').textContent = notes.join(' ');
+}
+
+/* ---------- drawing ---------- */
+let view = { w: 0, h: 0, s: 1, dpr: 1 };
+function layout() {
+  if (!S.vw) return;
+  const stage = $('stage'), maxH = Math.max(220, window.innerHeight * (innerWidth >= 900 ? 0.72 : 0.58));
+  let w = stage.clientWidth, h = w * S.vh / S.vw;
+  if (h > maxH) { h = maxH; w = h * S.vw / S.vh; }
+  const dpr = window.devicePixelRatio || 1;
+  cv.style.width = w + 'px'; cv.style.height = h + 'px';
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  view = { w, h, s: w / S.vw, dpr };
+}
+function render() {
+  const R = analyze();
+  showResults(R);
+  if (!S.vw) return;
+  const { s, dpr, w, h } = view;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(fc, 0, 0, w, h);
+  const P = q => [q.x * s, q.y * s];
+  const dot = (q, r, fill, stroke) => { ctx.beginPath(); ctx.arc(q.x * s, q.y * s, r, 0, 7); if (fill) { ctx.fillStyle = fill; ctx.fill(); } if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 2.5; ctx.stroke(); } };
+  const seg = (a, b, color, width, dash) => { ctx.beginPath(); ctx.setLineDash(dash || []); ctx.moveTo(...P(a)); ctx.lineTo(...P(b)); ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke(); ctx.setLineDash([]); };
+  const label = (q, text, color, align) => { ctx.font = '700 15px Barlow, sans-serif'; ctx.textAlign = align || 'left'; const x = q.x * s + (align === 'right' ? -6 : 6); ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.strokeText(text, x, q.y * s - 6); ctx.fillStyle = color; ctx.fillText(text, x, q.y * s - 6); ctx.textAlign = 'left'; };
+
+  const f = R.f;
+  if (f) {
+    seg(toPx(0, 0, f), toPx(set.gap, 0, f), 'rgba(255,255,255,.8)', 1.5, [6, 5]);
+    for (const x of [0, set.gap]) {
+      for (let i = 0; i < 8; i++) seg(toPx(x, i * 0.1, f), toPx(x, (i + 1) * 0.1, f), i % 2 ? '#ffffff' : '#e23b3b', 3);
+      dot(toPx(x, ANT, f), 3, '#fff');
+    }
+    const sides = R.side ? [R.side] : (set.side === 'auto' ? ['L', 'R'] : [set.side]);
+    const yRef = ref() - set.net;
+    for (const sd of sides) {
+      const xT = sd === 'R' ? set.gap - set.tgt * FT : set.tgt * FT;
+      seg(toPx(xT, -set.net, f), toPx(xT, 5, f), '#ffd23f', 2, [8, 6]);
+      label(toPx(xT, 4.6, f), 'target', '#ffd23f');
+      const into = sd === 'R' ? -1 : 1;
+      seg(toPx(xT - into * 1.2, yRef, f), toPx(xT + into * 0.4, yRef, f), '#ff7a3d', 2, [5, 4]);
+      label(toPx(xT - into * 1.2, yRef, f), ftIn(ref()), '#ff7a3d', into > 0 ? 'right' : 'left');
+    }
+    if (R.F) {
+      const F = R.F, a = R.tRel, b = Math.max(F.t1, R.T ? Math.min(R.T.t, F.t1 + 0.8 * R.k) : F.t1);
+      ctx.beginPath();
+      for (let i = 0; i <= 80; i++) {
+        const t = a + (b - a) * i / 80, q = toPx(F.X(t), F.Y(t), f);
+        i ? ctx.lineTo(q.x * s, q.y * s) : ctx.moveTo(q.x * s, q.y * s);
+      }
+      ctx.strokeStyle = '#7ee0a1'; ctx.lineWidth = 2.5; ctx.stroke();
+      if (R.T) dot(toPx(F.X(R.T.t), F.Y(R.T.t), f), 7, null, '#ffd23f');
+    }
+    if (R.rel) { const q = toPx(R.rel.x, R.rel.y, f); dot(q, 10, null, '#ff3b5c'); label({ x: q.x, y: q.y + 34 / s }, 'release', '#ff3b5c'); }
+  }
+  for (const k of ['L', 'R']) if (S.cal[k]) { dot(S.cal[k], 7, null, '#ffd23f'); dot(S.cal[k], 2, '#ffd23f'); }
+  if (!S.live) {
+    const now = ft(S.frame);
+    for (const q of S.pts) { const cur = Math.abs(q.t - now) < 1e-6; dot(q, cur ? 6 : 3.5, cur ? '#ff3b5c' : '#ffd23f', 'rgba(0,0,0,.6)'); }
+  }
+  if (S.touch) loupe(S.touch);
+}
+function loupe(q) {
+  const { s } = view, size = Math.min(140, view.w * 0.35), zoom = 4, src = size / (s * zoom);
+  const left = q.x * s > view.w / 2 ? 10 : view.w - size - 10, top = 10;
+  const sw = Math.min(src, S.vw), sh = Math.min(src, S.vh);
+  const sx = clamp(q.x - sw / 2, 0, S.vw - sw), sy = clamp(q.y - sh / 2, 0, S.vh - sh), z = size / src;
+  ctx.save();
+  ctx.beginPath(); ctx.arc(left + size / 2, top + size / 2, size / 2, 0, 7); ctx.clip();
+  ctx.fillStyle = '#000'; ctx.fillRect(left, top, size, size);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(fc, sx, sy, sw, sh, left, top, sw * z, sh * z);
+  ctx.restore();
+  const cx = left + (q.x - sx) * z, cy = top + (q.y - sy) * z;
+  ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(left + size / 2, top + size / 2, size / 2, 0, 7); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx - 12, cy); ctx.lineTo(cx + 12, cy); ctx.moveTo(cx, cy - 12); ctx.lineTo(cx, cy + 12); ctx.stroke();
+}
+
+/* ---------- reviewing a clip ---------- */
+let seekId = 0;
+function seekTo(t) {
+  return new Promise(res => {
+    const id = ++seekId; let done = false;
+    const end = () => { if (!done) { done = true; res(); } };
+    if (hasRVFC) vid.requestVideoFrameCallback(() => { if (id === seekId) end(); });
+    vid.addEventListener('seeked', () => setTimeout(end, hasRVFC ? 160 : 60), { once: true });
+    vid.currentTime = clamp(t, 0, Math.max(0, S.dur - 0.001));
+    setTimeout(end, 2000);
+  });
+}
+const grab = () => fctx.drawImage(vid, 0, 0, S.vw, S.vh);
+let want = null, pumping = false;
+function goTo(i) {
+  if (!S.n || S.live) return;
+  S.frame = clamp(Math.round(i), 0, S.n - 1);
+  syncScrub();
+  want = S.frame;
+  if (!pumping) pump();
+}
+async function pump() {
+  pumping = true;
+  while (want !== null) { const i = want; want = null; await seekTo(ft(i)); grab(); render(); }
+  pumping = false;
+}
+async function show(i) {
+  S.frame = clamp(i, 0, S.n - 1); syncScrub();
+  await seekTo(ft(S.frame)); grab(); render();
+}
+function syncScrub() {
+  $('seek').max = Math.max(0, S.n - 1); $('seek').value = S.frame;
+  $('time').textContent = S.live ? `Live · ${S.vw}×${S.vh}` : S.n ? `Frame ${S.frame + 1} of ${S.n} · ${ft(S.frame).toFixed(3)} s · ${fps()} fps${+set.fps === 0 ? (S.autoFps ? ' (auto)' : ' (guess)') : ''}` : 'No video yet';
+}
+function measureFps() {
+  return new Promise(res => {
+    if (!hasRVFC) return res(0);
+    const times = []; let on = true;
+    const cb = (now, m) => { times.push(m.mediaTime); if (on) vid.requestVideoFrameCallback(cb); };
+    vid.requestVideoFrameCallback(cb);
+    setTimeout(() => {
+      on = false;
+      let best = Infinity;
+      for (let i = 1; i < times.length; i++) { const d = times[i] - times[i - 1]; if (d > 0.002 && d < best) best = d; }
+      if (!isFinite(best)) return res(0);
+      const raw = 1 / best;
+      res([24, 25, 30, 48, 50, 60, 120, 240].reduce((a, b) => Math.abs(b - raw) < Math.abs(a - raw) ? b : a));
+    }, 800);
+  });
+}
+let clipURL = null;
+async function openClip(blob, opts = {}) {
+  $('rNote').textContent = 'Opening video…';
+  if (clipURL) URL.revokeObjectURL(clipURL);
+  clipURL = URL.createObjectURL(blob);
+  vid.src = clipURL;
+  try { await new Promise((ok, bad) => { vid.onloadedmetadata = ok; vid.onerror = () => bad(new Error('This video can\'t be played here.')); }); }
+  catch (e) { $('rNote').textContent = e.message; return; }
+  if (!isFinite(vid.duration)) {  // recordings from some browsers report no duration until the end is read
+    await new Promise(ok => { vid.ondurationchange = () => isFinite(vid.duration) && ok(); vid.currentTime = 1e7; setTimeout(ok, 3000); });
+  }
+  const same = vid.videoWidth === S.vw && vid.videoHeight === S.vh;
+  S.vw = vid.videoWidth; S.vh = vid.videoHeight; S.dur = isFinite(vid.duration) ? vid.duration : 0;
+  fc.width = S.vw; fc.height = S.vh;
+  S.autoFps = 0;
+  try { vid.currentTime = 0; await vid.play(); S.autoFps = await measureFps(); } catch (e) { /* playback blocked: fall back to 30 fps */ }
+  vid.pause();
+  S.n = Math.max(1, Math.floor(S.dur * fps()));
+  if (!(opts.keepCal && same)) S.cal = { L: null, R: null };
+  S.pts = []; S.hist = [];
+  $('empty').hidden = true; cv.hidden = false;
+  setMode(frameOf() ? 'B' : 'L'); layout(); msg('');
+  await show(opts.fromEnd ? Math.max(0, S.n - Math.round(opts.fromEnd * fps())) : 0);
+}
+
+/* ---------- live camera with a rolling buffer (memory only) ---------- */
+let stream = null, rec = null, recStart = 0, prevClip = null, clips = [];
+const recType = () => ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+function startRec() {
+  const r = new MediaRecorder(stream, { mimeType: recType() || undefined, videoBitsPerSecond: 6e6 });
+  r.parts = [];
+  r.ondataavailable = e => { if (e.data && e.data.size) r.parts.push(e.data); };
+  r.start(1000);
+  rec = r; recStart = performance.now();
+}
+function stopRec() {
+  const r = rec; rec = null;
+  if (!r) return Promise.resolve(null);
+  return new Promise(res => { r.onstop = () => res(r.parts.length ? new Blob(r.parts, { type: r.mimeType || 'video/mp4' }) : null); r.stop(); });
+}
+async function startLive() {
+  $('camWarn').hidden = true;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return camFail('This browser can\'t record from the camera.');
+  try {
+    if (!stream) stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } } });
+  } catch (e) { return camFail(''); }
+  cam.srcObject = stream;
+  try { await cam.play(); } catch (e) { /* autoplay of a muted stream normally succeeds */ }
+  if (!cam.videoWidth) await new Promise(ok => { cam.onloadedmetadata = ok; setTimeout(ok, 2000); });
+  const same = cam.videoWidth === S.vw && cam.videoHeight === S.vh;
+  S.vw = cam.videoWidth; S.vh = cam.videoHeight; fc.width = S.vw; fc.height = S.vh;
+  if (!same) S.cal = { L: null, R: null };
+  S.live = true; S.pts = []; S.hist = []; prevClip = null; clips = [];
+  if (clipURL) { URL.revokeObjectURL(clipURL); clipURL = null; vid.removeAttribute('src'); vid.load(); }
+  $('empty').hidden = true; cv.hidden = false;
+  $('liveBar').hidden = false; $('scrubBar').hidden = true; $('clipBar').hidden = true;
+  setMode(frameOf() ? 'B' : 'L'); layout(); syncScrub();
+  startRec();
+  requestAnimationFrame(liveLoop);
+}
+function camFail(why) {
+  const w = $('camWarn');
+  w.textContent = why || 'The camera isn\'t available here. Inside the Claude app the camera is blocked, so open this page\'s own web address in Safari and allow the camera. Load video still works here.';
+  w.hidden = false;
+  if (cv.hidden) return;
+  msg(w.textContent);
+}
+let lastBufDraw = 0;
+async function liveLoop(now) {
+  if (!S.live) return;
+  if (cam.videoWidth) fctx.drawImage(cam, 0, 0, S.vw, S.vh);
+  render();
+  const age = (performance.now() - recStart) / 1000;
+  if (rec && age >= +set.buf) { const r = stopRec(); startRec(); r.then(b => { if (b) prevClip = b; }); }
+  if (now - lastBufDraw > 250) {
+    lastBufDraw = now;
+    const held = Math.min(+set.buf, age + (prevClip ? +set.buf : 0));
+    $('bufTxt').textContent = `Keeping the last ${clock(held)} (max ${clock(+set.buf)})`;
+  }
+  requestAnimationFrame(liveLoop);
+}
+async function review() {
+  if (!S.live) return;
+  S.live = false;
+  const last = await stopRec();
+  clips = [prevClip, last].filter(Boolean);
+  prevClip = null;
+  $('liveBar').hidden = true; $('scrubBar').hidden = false; $('clipBar').hidden = false;
+  $('clipPrev').hidden = clips.length < 2; $('clipLast').hidden = clips.length < 2;
+  if (!clips.length) { msg('Nothing was recorded. Press Back to live and try again.'); return; }
+  await openClip(clips[clips.length - 1], { keepCal: true, fromEnd: 10 });
+  if (clips.length > 1 && S.dur < 8) msg('The latest clip is short. If the set is missing, tap Earlier clip.');
+}
+$('live').addEventListener('click', startLive);
+$('review').addEventListener('click', review);
+$('goLive').addEventListener('click', startLive);
+$('clipPrev').addEventListener('click', () => clips.length > 1 && openClip(clips[0], { keepCal: true, fromEnd: 10 }));
+$('clipLast').addEventListener('click', () => clips.length && openClip(clips[clips.length - 1], { keepCal: true, fromEnd: 10 }));
+$('file').addEventListener('change', async e => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file) return;
+  if (S.live) { S.live = false; await stopRec(); prevClip = null; }
+  clips = []; $('liveBar').hidden = true; $('scrubBar').hidden = false; $('clipBar').hidden = true;
+  openClip(file, { keepCal: false });
+});
+
+/* ---------- taps ---------- */
+function pos(e) {
+  const r = cv.getBoundingClientRect();
+  return { x: clamp((e.clientX - r.left) / r.width * S.vw, 0, S.vw), y: clamp((e.clientY - r.top) / r.height * S.vh, 0, S.vh) };
+}
+cv.addEventListener('pointerdown', e => { if (!S.vw || S.tracking) return; cv.setPointerCapture(e.pointerId); S.touch = pos(e); if (!S.live) render(); });
+cv.addEventListener('pointermove', e => { if (S.touch) { S.touch = pos(e); if (!S.live) render(); } });
+cv.addEventListener('pointerup', () => { if (!S.touch) return; const q = S.touch; S.touch = null; commit(q); });
+cv.addEventListener('pointercancel', () => { S.touch = null; render(); });
+
+function addPoint(t, x, y) {
+  S.pts = S.pts.filter(q => Math.abs(q.t - t) > 1e-6);
+  S.pts.push({ t, x, y }); S.pts.sort((a, b) => a.t - b.t);
+  S.hist.push(t);
+}
+function commit(q) {
+  if (S.mode === 'L') { S.cal.L = q; setMode(S.cal.R ? 'B' : 'R'); render(); return; }
+  if (S.mode === 'R') { S.cal.R = q; setMode('B'); render(); return; }
+  if (S.live) { msg('Press Review last set first, then mark the ball.'); render(); return; }
+  addPoint(ft(S.frame), q.x, q.y);
+  goTo(S.frame + +set.jump);
+}
+function setMode(m) {
+  S.mode = m;
+  document.querySelectorAll('[data-m]').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === m));
+  const chk = frameOf() ? ' The red-and-white ticks should end at the antenna tips; if not, re-tap.' : '';
+  $('hint').innerHTML = m === 'L' ? 'Tap where the <b>left antenna meets the top of the net</b>. Hold and slide to fine-tune; the magnifier shows the exact spot.'
+    : m === 'R' ? 'Tap where the <b>right antenna meets the top of the net</b>.' + chk
+    : 'Tap the <b>middle of the ball</b> as it comes down into the setter\'s hands, through the hands, and after; the video jumps ahead after each tap. Once it\'s clear of the hands, press Auto-track.' + chk;
+}
+document.querySelectorAll('[data-m]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.m)));
+const msg = t => { $('msg').textContent = t; };
+
+/* ---------- auto-track (template matching) ---------- */
+async function autoTrack() {
+  if (S.tracking) { S.tracking = false; return; }
+  if (S.live || !S.n) { msg('Review a clip first.'); return; }
+  const t0 = ft(S.frame), start = S.pts.find(q => Math.abs(q.t - t0) < 1e-6);
+  if (!start) { msg('First choose Ball and tap the ball on this frame, then press Auto-track.'); setMode('B'); return; }
+  S.tracking = true; $('track').textContent = 'Stop tracking'; msg('Tracking…');
+  const W = Math.min(640, S.vw), sc = W / S.vw, H = Math.round(S.vh * sc);
+  const wc = document.createElement('canvas'); wc.width = W; wc.height = H;
+  const wx = wc.getContext('2d', { willReadFrequently: true });
+  const gray = () => {
+    wx.drawImage(fc, 0, 0, W, H);
+    const d = wx.getImageData(0, 0, W, H).data, g = new Float32Array(W * H);
+    for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = 0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2];
+    return blur(blur(g));
+  };
+  const f = frameOf();
+  const r = clamp(f ? BALL_R / f.mpp * sc : 10 * W / 640, 4, 40), h = Math.max(4, Math.round(r)), br = Math.max(1, Math.round(r / 3));
+  // box blur (horizontal then vertical): smooths away the ball's panels and spin so matching follows its round shape
+  const tmp = new Float32Array(W * H);
+  function blur(g) {
+    const o = new Float32Array(W * H), n = 2 * br + 1;
+    for (let y = 0; y < H; y++) { let acc = 0; const row = y * W;
+      for (let x = -br; x <= br; x++) acc += g[row + clamp(x, 0, W - 1)];
+      for (let x = 0; x < W; x++) { tmp[row + x] = acc / n; acc += g[row + clamp(x + br + 1, 0, W - 1)] - g[row + clamp(x - br, 0, W - 1)]; } }
+    for (let x = 0; x < W; x++) { let acc = 0;
+      for (let y = -br; y <= br; y++) acc += tmp[clamp(y, 0, H - 1) * W + x];
+      for (let y = 0; y < H; y++) { o[y * W + x] = acc / n; acc += tmp[clamp(y + br + 1, 0, H - 1) * W + x] - tmp[clamp(y - br, 0, H - 1) * W + x]; } }
+    return o;
+  }
+  const patch = (g, cx, cy) => {
+    const out = new Float32Array((2 * h + 1) ** 2); let k = 0;
+    for (let y = cy - h; y <= cy + h; y++) for (let x = cx - h; x <= cx + h; x++) out[k++] = g[clamp(y, 0, H - 1) * W + clamp(x, 0, W - 1)];
+    return out;
+  };
+  const prep = p => { const m = p.reduce((a, b) => a + b, 0) / p.length; let n2 = 0; const z = p.map(v => { const d = v - m; n2 += d * d; return d; }); return { z, n2 }; };
+  const search = (g, T, px, py, R) => {
+    const x0 = clamp(Math.round(px - R), h, W - h - 1), x1 = clamp(Math.round(px + R), h, W - h - 1);
+    const y0 = clamp(Math.round(py - R), h, H - h - 1), y1 = clamp(Math.round(py + R), h, H - h - 1);
+    const cw = x1 - x0 + 1, map = new Float32Array(cw * (y1 - y0 + 1)).fill(-1), N = T.z.length;
+    let best = { s: -1, x: 0, y: 0 };
+    for (let cy = y0; cy <= y1; cy++) for (let cx = x0; cx <= x1; cx++) {
+      let s1 = 0, s2 = 0, st = 0, k = 0;
+      for (let y = cy - h; y <= cy + h; y++) { const row = y * W; for (let x = cx - h; x <= cx + h; x++) { const v = g[row + x]; s1 += v; s2 += v * v; st += v * T.z[k++]; } }
+      const vr = s2 - s1 * s1 / N, score = vr > 1e-3 ? st / Math.sqrt(vr * T.n2) : -1;
+      map[(cy - y0) * cw + (cx - x0)] = score;
+      if (score > best.s) best = { s: score, x: cx, y: cy };
+    }
+    const at = (x, y) => (x < x0 || x > x1 || y < y0 || y > y1) ? best.s : map[(y - y0) * cw + (x - x0)];
+    const sub = (m, c, p) => { const d = m - 2 * c + p; return Math.abs(d) > 1e-6 ? clamp(0.5 * (m - p) / d, -0.5, 0.5) : 0; };
+    best.fx = best.x + sub(at(best.x - 1, best.y), best.s, at(best.x + 1, best.y));
+    best.fy = best.y + sub(at(best.x, best.y - 1), best.s, at(best.x, best.y + 1));
+    return best;
+  };
+  let g = gray(), tpl = patch(g, Math.round(start.x * sc), Math.round(start.y * sc)), T = prep(tpl);
+  let prev = { x: start.x * sc, y: start.y * sc }, vel = null, added = 0, why = 'Reached the end of the clip.';
+  const step = Math.max(1, Math.round(fps() / 60));
+  for (let i = S.frame + step; i < S.n && S.tracking && added < 400; i += step) {
+    await show(i); g = gray();
+    const pred = vel ? { x: prev.x + vel.x, y: prev.y + vel.y } : prev;
+    const R = vel ? Math.max(r * 2, Math.hypot(vel.x, vel.y) * 0.8 + r * 1.5) : r * 6;
+    const b = search(g, T, pred.x, pred.y, R);
+    if (b.s < 0.5) { why = 'Lost the ball. Tap it on this frame and press Auto-track again.'; break; }
+    const nv = { x: b.fx - prev.x, y: b.fy - prev.y };
+    if (vel && added >= 3 && Math.hypot(nv.x - vel.x, nv.y - vel.y) > Math.max(r * 1.5, 0.5 * Math.hypot(vel.x, vel.y))) { why = 'Lost the ball. Tap it on this frame and press Auto-track again.'; break; }
+    vel = nv; prev = { x: b.fx, y: b.fy };
+    if (b.x <= h + 1 || b.y <= h + 1 || b.x >= W - h - 2 || b.y >= H - h - 2) { why = 'Ball left the frame.'; break; }
+    addPoint(ft(i), b.fx / sc, b.fy / sc); added++;
+    const np = patch(g, b.x, b.y);
+    for (let k = 0; k < tpl.length; k++) tpl[k] = 0.7 * tpl[k] + 0.3 * np[k];
+    T = prep(tpl);
+    render();
+  }
+  if (!S.tracking) why = 'Stopped.';
+  S.tracking = false; $('track').textContent = 'Auto-track from this frame';
+  msg(`${why} Added ${added} points. Step back through the frames to check them, and re-tap any that drifted.`);
+  render();
+}
+$('track').addEventListener('click', autoTrack);
+$('undo').addEventListener('click', () => { const t = S.hist.pop(); if (t != null) { S.pts = S.pts.filter(q => Math.abs(q.t - t) > 1e-6); render(); } });
+$('clear').addEventListener('click', () => { S.pts = []; S.hist = []; render(); });
+$('cutB').addEventListener('click', () => { const t = ft(S.frame); S.pts = S.pts.filter(q => q.t >= t - 1e-6); render(); });
+$('cutA').addEventListener('click', () => { const t = ft(S.frame); S.pts = S.pts.filter(q => q.t <= t + 1e-6); render(); });
+
+/* ---------- scrubber ---------- */
+$('seek').addEventListener('input', e => { if (!S.tracking) goTo(+e.target.value); });
+for (const [id, d] of [['b10', -10], ['b1', -1], ['f1', 1], ['f10', 10]]) $(id).addEventListener('click', () => { if (!S.tracking) goTo(S.frame + d); });
+document.addEventListener('keydown', e => {
+  if (!S.vw || S.live || /INPUT|SELECT/.test(document.activeElement?.tagName || '')) return;
+  if (e.key === 'ArrowRight') goTo(S.frame + (e.shiftKey ? 10 : 1));
+  if (e.key === 'ArrowLeft') goTo(S.frame - (e.shiftKey ? 10 : 1));
+});
+
+/* ---------- settings ---------- */
+const KEY = 'settracker.v2';
+function save() { try { localStorage.setItem(KEY, JSON.stringify(set)); } catch (e) { /* storage unavailable */ } }
+function apply() {
+  const n = (+set.net).toFixed(2); $('net').value = n; if ($('net').value !== n) $('net').value = '2.43';
+  $('gap').value = (set.gap / FT).toFixed(2); $('fps').value = String(set.fps); $('buf').value = String(set.buf);
+  $('slow').checked = set.slow; $('lockg').checked = set.lockg; $('lockg').disabled = set.slow;
+  $('tgt').value = set.tgt; $('side').value = set.side; $('refFt').value = set.refFt; $('refIn').value = set.refIn; $('jump').value = String(set.jump);
+}
+function onSetting() {
+  const oldFps = fps(), t = ft(S.frame);
+  set.net = +$('net').value; set.gap = clamp((+$('gap').value || 29.53) * FT, 3, 12); set.fps = +$('fps').value; set.buf = +$('buf').value;
+  set.slow = $('slow').checked; set.lockg = $('lockg').checked; set.jump = +$('jump').value;
+  set.tgt = clamp(+$('tgt').value || 0, 0, 29); set.side = $('side').value;
+  set.refFt = clamp(Math.round(+$('refFt').value || 0), 0, 15); set.refIn = clamp(+$('refIn').value || 0, 0, 11.99);
+  $('lockg').disabled = set.slow; save();
+  if (S.vw && !S.live && fps() !== oldFps) { S.n = Math.max(1, Math.floor(S.dur * fps())); S.frame = clamp(Math.round(t * fps() - 0.5), 0, S.n - 1); syncScrub(); }
+  if (!S.live) render();
+}
+for (const id of ['net', 'fps', 'buf', 'slow', 'lockg', 'jump', 'side']) $(id).addEventListener('input', onSetting);
+for (const id of ['gap', 'tgt', 'refFt', 'refIn']) { $(id).addEventListener('change', () => { onSetting(); apply(); }); $(id).addEventListener('input', onSetting); }
+new ResizeObserver(() => { layout(); if (!S.live) render(); }).observe($('stage'));
+
+function start(data) {
+  let saved = data && data.set;
+  if (!saved) { try { saved = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { saved = null; } }
+  if (saved) for (const k of Object.keys(set)) if (k in saved) set[k] = saved[k];
+  apply(); setMode('L'); syncScrub(); render();
+}
+window.claude?.hot?.snapshot?.(() => ({ set }));
+window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
+}
+</script>
+</body>
+</html>
