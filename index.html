@@ -55,6 +55,10 @@ button:disabled{opacity:.45;cursor:default}
 .rec::before{content:"";width:12px;height:12px;border-radius:50%;background:#ff3b5c;animation:blink 1.2s infinite}
 @keyframes blink{50%{opacity:.25}}
 .time{font-variant-numeric:tabular-nums;font-size:14px;color:var(--mute)}
+.timerow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;flex-wrap:wrap}
+.trailbtn{min-height:40px;font-size:15px;font-weight:600}
+.trailbtn::before{content:"";width:18px;height:4px;border-radius:2px;background:#ff2a2a}
+.trailbtn[aria-pressed=false]::before{background:var(--line)}
 .modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px}
 .modes button[aria-pressed=true]{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
 .hint{margin:8px 2px 0;color:var(--mute);font-size:15px}
@@ -104,7 +108,10 @@ button:disabled{opacity:.45;cursor:default}
     <button id="clipLast">Latest clip</button>
     <button id="goLive">Back to live</button>
   </div>
-  <div class="time" id="time">No video yet</div>
+  <div class="timerow">
+    <div class="time" id="time">No video yet</div>
+    <button id="trailBtn" class="trailbtn" aria-pressed="true">Red line: on</button>
+  </div>
   <p class="warn" id="busy" role="status" hidden></p>
   <div class="modes" role="group" aria-label="What a tap sets">
     <button data-m="L">Left antenna</button>
@@ -242,9 +249,9 @@ const G = 9.81, ANT = 0.8, BALL_R = 0.105, FT = 0.3048, IN = 0.0254;
 
 const S = {
   vw: 0, vh: 0, dur: 0, autoFps: 0, frame: 0, n: 0, mode: 'L', live: false,
-  cal: { L: null, R: null }, pts: [], hist: [], tracking: false, touch: null, preview: null
+  cal: { L: null, R: null }, pts: [], hist: [], tracking: false, touch: null, preview: null, trail: null
 };
-const set = { net: 2.43, gap: 9, fps: 0, slow: false, lockg: false, tgt: 3, side: 'auto', refFt: 8, refIn: 6, jump: 2, buf: 180, snap: true, toss: 'R' };
+const set = { net: 2.43, gap: 9, fps: 0, slow: false, lockg: false, tgt: 3, side: 'auto', refFt: 8, refIn: 6, jump: 2, buf: 180, snap: true, toss: 'R', trail: true };
 
 const fps = () => +set.fps || S.autoFps || 30;
 const ft = i => (i + 0.5) / fps();
@@ -538,6 +545,9 @@ function render() {
   const label = (q, text, color, align) => { ctx.font = '700 15px Barlow, sans-serif'; ctx.textAlign = align || 'left'; const x = q.x * s + (align === 'right' ? -6 : 6); ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.strokeText(text, x, q.y * s - 6); ctx.fillStyle = color; ctx.fillText(text, x, q.y * s - 6); ctx.textAlign = 'left'; };
 
   const f = R.f;
+  // the red line: the ball's path from the setter's hands to where it went. It is kept (through Back to live and
+  // while the next ball is being looked for) until a new set is found
+  if (R.F && R.rel && !S.tracking) S.trail = makeTrail(R);
   if (f) {
     seg(toPx(0, 0, f), toPx(set.gap, 0, f), 'rgba(255,255,255,.8)', 1.5, [6, 5]);
     for (const x of [0, set.gap]) {
@@ -554,31 +564,45 @@ function render() {
       seg(toPx(xT - into * 1.2, yRef, f), toPx(xT + into * 0.4, yRef, f), '#ff7a3d', 2, [5, 4]);
       label(toPx(xT - into * 1.2, yRef, f), ftIn(ref()), '#ff7a3d', into > 0 ? 'right' : 'left');
     }
-    if (R.F) {
-      const F = R.F, a = R.tRel, b = Math.max(F.t1, R.T ? Math.min(R.T.t, F.t1 + 0.8 * R.k) : F.t1);
-      ctx.beginPath();
-      for (let i = 0; i <= 80; i++) {
-        const t = a + (b - a) * i / 80, q = toPx(F.X(t), F.Y(t), f);
-        i ? ctx.lineTo(q.x * s, q.y * s) : ctx.moveTo(q.x * s, q.y * s);
-      }
-      ctx.strokeStyle = '#7ee0a1'; ctx.lineWidth = 2.5; ctx.stroke();
-      if (R.T) dot(toPx(F.X(R.T.t), F.Y(R.T.t), f), 7, null, '#ffd23f');
-    }
+    if (R.F && R.T) dot(toPx(R.F.X(R.T.t), R.F.Y(R.T.t), f), 7, null, '#ffd23f');
     if (R.rel) { const q = toPx(R.rel.x, R.rel.y, f); dot(q, 10, null, '#ff3b5c'); label({ x: q.x, y: q.y + 34 / s }, 'timer starts', '#ff3b5c'); }
   }
   for (const k of ['L', 'R']) if (S.cal[k]) { dot(S.cal[k], 7, null, '#ffd23f'); dot(S.cal[k], 2, '#ffd23f'); }
   if (!S.live) {
     const now = ft(S.frame);
-    for (const q of S.pts) {
-      const cur = Math.abs(q.t - now) < 1e-6;
-      if (cur && q.r) ring(q, q.r, '#ff3b5c');
-      else dot(q, cur ? 6 : 3.5, cur ? '#ff3b5c' : '#ffd23f', 'rgba(0,0,0,.6)');
-    }
+    for (const q of S.pts) if (Math.abs(q.t - now) >= 1e-6) dot(q, 3.5, '#ffd23f', 'rgba(0,0,0,.6)');
+  }
+  if (set.trail && S.trail) drawTrail(S.trail);   // the red line goes over the point dots, so it stays visible
+  if (!S.live) {
+    const now = ft(S.frame), q = S.pts.find(p => Math.abs(p.t - now) < 1e-6);
+    if (q) { if (q.r) ring(q, q.r, '#ff3b5c'); else dot(q, 6, '#ff3b5c', 'rgba(0,0,0,.6)'); }
   }
   const pv = S.touch && S.mode === 'B' && !S.live && set.snap ? ballCenter(S.touch) : null;
   S.preview = pv && pv.conf >= SNAP_MIN ? pv : null;
   if (S.preview) ring(S.preview, S.preview.r, '#7ee0a1');
   if (S.touch) loupe(S.touch, S.preview);
+}
+function makeTrail(R) {
+  const F = R.F, f = R.f, pts = [toPx(R.rel.x, R.rel.y, f)];
+  for (const q of S.pts) {
+    if (q.t <= R.rel.t || q.t > F.t1 + 1e-6) continue;
+    if (F.res({ t: q.t, ...toM(q, f) }) > Math.max(4 * F.rms, 0.1)) continue;   // leave out a stray point
+    pts.push({ x: q.x, y: q.y });
+  }
+  let ext = null;   // past the last tracked point, follow the fitted path (dashed) to the target
+  if (R.T && R.T.t > F.t1) { ext = []; for (let i = 0; i <= 24; i++) { const t = F.t1 + (R.T.t - F.t1) * i / 24; ext.push(toPx(F.X(t), F.Y(t), f)); } }
+  return pts.length >= 2 ? { pts, ext } : null;
+}
+function drawTrail(T) {
+  const { s } = view;
+  const path = a => { ctx.beginPath(); a.forEach((q, i) => i ? ctx.lineTo(q.x * s, q.y * s) : ctx.moveTo(q.x * s, q.y * s)); };
+  ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  path(T.pts); ctx.strokeStyle = 'rgba(0,0,0,.55)'; ctx.lineWidth = 6.5; ctx.stroke();
+  ctx.strokeStyle = '#ff2a2a'; ctx.lineWidth = 3.5; ctx.stroke();
+  if (T.ext) { path(T.ext); ctx.setLineDash([7, 6]); ctx.strokeStyle = '#ff2a2a'; ctx.lineWidth = 2.5; ctx.stroke(); }
+  ctx.restore();
+  const e = (T.ext || T.pts)[(T.ext || T.pts).length - 1];
+  ctx.beginPath(); ctx.arc(e.x * s, e.y * s, 5, 0, 7); ctx.fillStyle = '#ff2a2a'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.stroke();
 }
 /* the ball's outline and its center lines, so you can see what is being tracked */
 function ring(q, r, color) {
@@ -681,7 +705,7 @@ async function openClip(blob, opts = {}) {
   try { vid.currentTime = 0; await vid.play(); S.autoFps = await measureFps(); } catch (e) { /* playback blocked: fall back to 30 fps */ }
   vid.pause();
   S.n = Math.max(1, Math.floor(S.dur * fps()));
-  if (!(opts.keepCal && same)) S.cal = { L: null, R: null };
+  if (!(opts.keepCal && same)) { S.cal = { L: null, R: null }; S.trail = null; }
   S.pts = []; S.hist = [];
   $('empty').hidden = true; cv.hidden = false;
   setMode(frameOf() ? 'B' : 'L'); layout(); msg('');
@@ -715,7 +739,7 @@ async function startLive() {
   if (!cam.videoWidth) await new Promise(ok => { cam.onloadedmetadata = ok; setTimeout(ok, 2000); });
   const same = cam.videoWidth === S.vw && cam.videoHeight === S.vh;
   S.vw = cam.videoWidth; S.vh = cam.videoHeight; fc.width = S.vw; fc.height = S.vh;
-  if (!same) S.cal = { L: null, R: null };
+  if (!same) { S.cal = { L: null, R: null }; S.trail = null; }
   S.live = true; S.pts = []; S.hist = []; prevClip = null; clips = [];
   if (clipURL) { URL.revokeObjectURL(clipURL); clipURL = null; vid.removeAttribute('src'); vid.load(); }
   $('empty').hidden = true; cv.hidden = false;
@@ -914,8 +938,9 @@ async function autoTrack() {
   render();
 }
 $('track').addEventListener('click', autoTrack);
+$('trailBtn').addEventListener('click', () => { set.trail = !set.trail; save(); apply(); if (!S.live) render(); });
 $('undo').addEventListener('click', () => { const t = S.hist.pop(); if (t != null) { S.pts = S.pts.filter(q => Math.abs(q.t - t) > 1e-6); render(); } });
-$('clear').addEventListener('click', () => { S.pts = []; S.hist = []; render(); });
+$('clear').addEventListener('click', () => { S.pts = []; S.hist = []; S.trail = null; render(); });
 $('cutB').addEventListener('click', () => { const t = ft(S.frame); S.pts = S.pts.filter(q => q.t >= t - 1e-6); render(); });
 $('cutA').addEventListener('click', () => { const t = ft(S.frame); S.pts = S.pts.filter(q => q.t <= t + 1e-6); render(); });
 
@@ -1177,6 +1202,7 @@ function apply() {
   const n = (+set.net).toFixed(2); $('net').value = n; if ($('net').value !== n) $('net').value = '2.43';
   $('gap').value = (set.gap / FT).toFixed(2); $('fps').value = String(set.fps); $('buf').value = String(set.buf);
   $('slow').checked = set.slow; $('lockg').checked = set.lockg; $('lockg').disabled = set.slow; $('snap').checked = set.snap; $('toss').value = set.toss;
+  $('trailBtn').setAttribute('aria-pressed', set.trail); $('trailBtn').textContent = `Red line: ${set.trail ? 'on' : 'off'}`;
   $('tgt').value = set.tgt; $('side').value = set.side; $('refFt').value = set.refFt; $('refIn').value = set.refIn; $('jump').value = String(set.jump);
 }
 function onSetting() {

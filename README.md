@@ -13,6 +13,7 @@ A one-page web app for analyzing a volleyball set from video. It runs entirely i
 - **Ball center**: the app finds the center of the ball from its round outline (shown as a circle with cross lines), so taps don't have to be exact. It works when the hands hide part of the ball, using the ball's size from the clear frames.
 - **Marking by hand** (if needed): tap the ball frame by frame, or tap a few and use **Auto-track**. Auto-track first finds the ball's center on every frame skipped between your taps, then follows the ball forward.
 - **Timer start** is the moment the ball's center changes from moving down to moving up in the setter's hands, measured to a fraction of a frame.
+- **Red line**: a red line follows the ball from the setter's hands to where it went (dashed where it runs past the last tracked point to the target). It stays on screen, including back on the live camera, until the next set is found. The **Red line: on/off** button under the video shows or hides it.
 - **Outputs**: time from release to the target (default 3 ft inside the antenna), ball height at the target in ± inches against a nominal height (default 8′ 6″), plus angles, speeds, peak height, release height and a gravity check.
 
 No videos, results or personal data leave the phone. Settings are kept in the browser's `localStorage`.
