@@ -143,6 +143,9 @@ button:disabled{opacity:.45;cursor:default}
 .chk{display:flex;gap:10px;align-items:flex-start;margin-top:12px;font-size:15px}
 .chk input{width:22px;height:22px;margin-top:2px;accent-color:var(--blue);flex:none}
 .msg{font-size:15px;margin:10px 0 0;color:var(--mute)}
+.sets{list-style:none;margin:0;padding:0;display:grid;gap:6px;max-height:320px;overflow:auto}
+.sets button{width:100%;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;padding:8px 12px;font-variant-numeric:tabular-nums}
+.sets button[aria-pressed=true]{border-color:var(--blue);box-shadow:inset 0 0 0 1px var(--blue)}
 details{font-size:15px}details summary{cursor:pointer;font-weight:600;min-height:32px}
 details li{margin:4px 0}
 </style>
@@ -154,6 +157,12 @@ details li{margin:4px 0}
     </div>
     <div class="stats" id="stats"></div>
     <p class="note" id="rNote">Start the live camera or load a video.</p>
+  </section>
+
+  <section class="card" id="setsCard" hidden>
+    <h2>Sets this session</h2>
+    <ol class="sets" id="sets"></ol>
+    <div class="row" style="margin-top:8px"><button id="copySets">Copy all</button><button id="clearSets">Clear</button></div>
   </section>
 
   <section class="card">
@@ -216,6 +225,7 @@ details li{margin:4px 0}
       <label for="fps">Video frame rate</label>
       <select id="fps"><option value="0">Auto</option><option value="24">24 fps</option><option value="25">25 fps</option><option value="30">30 fps</option><option value="60">60 fps</option><option value="120">120 fps</option><option value="240">240 fps</option></select>
     </div>
+    <label class="chk"><input id="auto" type="checkbox" checked><span>Track sets automatically while the live camera is on</span></label>
     <label class="chk"><input id="slow" type="checkbox"><span>Slow-motion clip: work out the real timing from gravity</span></label>
     <label class="chk"><input id="snap" type="checkbox" checked><span>Find the ball's center from its outline (taps and Auto-track)</span></label>
     <label class="chk"><input id="lockg" type="checkbox"><span>Assume exact gravity (steadier with only a few points)</span></label>
@@ -228,7 +238,8 @@ details li{margin:4px 0}
         <li>Put the phone on a tripod, turned sideways, 25–40 feet back from the net and about level with it, so both antennas are in view.</li>
         <li>Press <b>Live camera</b>. It keeps only the last few minutes in memory; nothing is saved to your phone.</li>
         <li>Tap where each antenna meets the top of the net. The red-and-white ticks should end at the antenna tips. The camera can't move after this.</li>
-        <li>Have the tosser stand just to the right of the camera and toss to the setter. After a set, press <b>Review last set</b>: the app spots the tossed ball, follows it into the setter's hands and through the set, and shows the results. No tapping needed. If it misses, scrub to just before the toss and press <b>Find the ball</b>, or tap the ball yourself and press Auto-track.</li>
+        <li>With automatic tracking on, the app follows the ball on the live camera and each set shows up by itself: the time, the height against nominal, the red line, and a row in <b>Sets this session</b>. Yellow circles show what it's following.</li>
+        <li>To check a set more closely, have the tosser stand just to the right of the camera and toss to the setter. After a set, press <b>Review last set</b>: the app spots the tossed ball, follows it into the setter's hands and through the set, and shows the results. No tapping needed. If it misses, scrub to just before the toss and press <b>Find the ball</b>, or tap the ball yourself and press Auto-track.</li>
         <li>The app finds the center of the ball from its round outline (the green circle and cross lines), so a tap doesn't have to be exact. The timer starts at the moment the center changes from moving down to moving up, and runs to the target.</li>
       </ol>
       <p>Angles hold up well if the camera faces the net squarely. Heights and distances assume the ball travels close to the net's plane. A set 3 ft off the net, filmed from 30 ft, reads about 10% too big.</p>
@@ -249,9 +260,9 @@ const G = 9.81, ANT = 0.8, BALL_R = 0.105, FT = 0.3048, IN = 0.0254;
 
 const S = {
   vw: 0, vh: 0, dur: 0, autoFps: 0, frame: 0, n: 0, mode: 'L', live: false,
-  cal: { L: null, R: null }, pts: [], hist: [], tracking: false, touch: null, preview: null, trail: null
+  cal: { L: null, R: null }, pts: [], hist: [], tracking: false, touch: null, preview: null, trail: null, sets: [], shown: null
 };
-const set = { net: 2.43, gap: 9, fps: 0, slow: false, lockg: false, tgt: 3, side: 'auto', refFt: 8, refIn: 6, jump: 2, buf: 180, snap: true, toss: 'R', trail: true };
+const set = { net: 2.43, gap: 9, fps: 0, slow: false, lockg: false, tgt: 3, side: 'auto', refFt: 8, refIn: 6, jump: 2, buf: 180, snap: true, toss: 'R', trail: true, auto: true };
 
 const fps = () => +set.fps || S.autoFps || 30;
 const ft = i => (i + 0.5) / fps();
@@ -436,14 +447,10 @@ function ballCenter(seed, o = {}) {
   const ring = (bins[bi] + (bins[bi - 1] || 0) + (bins[bi + 1] || 0)) / (2 * Math.PI * r);
   return { x: x0 + cx, y: y0 + cy, r, conf: ring };
 }
-function analyze() {
-  if (!S.vw) return { why: 'Start the live camera or load a video.' };
-  const f = frameOf();
-  if (!f) return { why: 'Tap the two antennas where they meet the top of the net.' };
-  if (S.live) return { why: 'Recording. After a set, press Review last set.', f };
-  const p = S.pts.map(q => ({ t: q.t, ...toM(q, f) })).sort((a, b) => a.t - b.t);
-  if (p.length < 3) return { why: 'Mark the ball: a few frames coming down into the setter\'s hands, through the hands, then its flight.', f };
-  const rel = findRelease(p);
+/* solve: ball points in meters (sorted by time) -> timer start, flight fit and target results */
+function solve(p) {
+  if (p.length < 3) return { why: 'Mark the ball: a few frames coming down into the setter\'s hands, through the hands, then its flight.' };
+  let rel = findRelease(p), hidden = false;
   let fl = p.slice(rel ? rel.i : 0);
   const lockG = set.lockg && !set.slow;
   // the ball is still in the hands for a moment after it turns upward: fit the flight on points clearly
@@ -466,20 +473,48 @@ function analyze() {
     if (kept.length === fl.length || kept.length < 4) break;
     fl = kept; F = fit(fl, lockG);
   }
-  if (!F) return { why: 'Mark more of the ball\'s flight after it leaves the setter\'s hands (at least 3 points).', f, rel };
+  if (!F) return { why: 'Mark more of the ball\'s flight after it leaves the setter\'s hands (at least 3 points).', rel };
+  // ball fully hidden in the setter's hands (a gap in the points at the turn): start the timer where the path in meets the path out
+  if (rel && rel.i > 0) {
+    const dts = p.slice(1).map((q, j) => q.t - p[j].t).sort((a, b) => a - b), med = dts[dts.length >> 1] || 0.03, g = rel.i - 1;
+    if (p[g + 1].t - p[g].t > 2.5 * med) {
+      const inn = p.slice(Math.max(0, g - 3), g + 1), t0 = p[g].t, t1 = p[g + 1].t;
+      const l = inn.length >= 2 ? lin(inn.map(q => q.t - t0), inn.map(q => q.y)) : null;
+      if (l) {
+        let prev = l[0] - F.Y(t0);
+        for (let j = 1; j <= 60; j++) {
+          const t = t0 + (t1 - t0) * j / 60, d = l[0] + l[1] * (t - t0) - F.Y(t);
+          if (prev > 0 && d <= 0) { rel = { i: rel.i, t, x: F.X(t), y: F.Y(t) }; hidden = true; break; }
+          prev = d;
+        }
+      }
+    }
+  }
   const gv = -2 * F.c;
   let k = 1;
-  if (set.slow) { if (gv <= 0) return { why: 'The ball path doesn\'t curve downward, so slow-motion timing can\'t be worked out.', f, F, rel }; k = Math.sqrt(G / gv); }
+  if (set.slow) { if (gv <= 0) return { why: 'The ball path doesn\'t curve downward, so slow-motion timing can\'t be worked out.', F, rel }; k = Math.sqrt(G / gv); }
   const tRel = rel ? rel.t : F.t0;
   const side = set.side === 'auto' ? (F.vx >= 0 ? 'R' : 'L') : set.side;
   const xT = side === 'R' ? set.gap - set.tgt * FT : set.tgt * FT;
   const tT = F.at(xT);
   const at = t => { const vx = Math.abs(F.vx) * k, vy = F.VY(t) * k; return { t, ang: Math.atan2(vy, vx) * 180 / Math.PI, spd: Math.hypot(vx, vy), h: F.Y(t) }; };
   const apex = F.c < 0 ? F.Y(F.tr - F.b / (2 * F.c)) : null;
-  const out = { f, F, k, rel, tRel, side, xT, n: fl.length, gReal: gv * k * k, R0: at(tRel), apex, relH: rel ? rel.y : F.Y(tRel) };
+  const out = { F, k, rel, hidden, tRel, side, xT, n: fl.length, gReal: gv * k * k, R0: at(tRel), apex, relH: rel ? rel.y : F.Y(tRel) };
   if (tT == null || tT < tRel) return { ...out, why: 'The set never reaches the target. Check the target side and distance.' };
   out.T = at(tT); out.time = (tT - tRel) / k; out.ext = tT > F.t1 + 2 / fps();
   return out;
+}
+
+function analyze() {
+  if (!S.vw) return { why: 'Start the live camera or load a video.' };
+  const f = frameOf();
+  if (!f) return { why: 'Tap the two antennas where they meet the top of the net.' };
+  if (S.live) {
+    if (S.shown && S.shown.T) return { ...S.shown, f };
+    return { why: set.auto ? 'Watching for a set. Results appear here after each one.' : 'Recording. After a set, press Review last set.', f };
+  }
+  if (S.pts.length < 3 && S.shown && S.shown.T) return { ...S.shown, f };   // nothing marked yet: show the chosen live set
+  return { ...solve(S.pts.map(q => ({ t: q.t, ...toM(q, f) })).sort((a, b) => a.t - b.t)), f };
 }
 
 /* ---------- results ---------- */
@@ -508,8 +543,11 @@ function showResults(R) {
     cell(`${(Math.abs(R.xT - (R.rel ? R.rel.x : R.F.X(R.tRel))) / FT).toFixed(1)} ft`, 'Distance along the net')
   ].join('');
   const notes = [];
-  notes.push(R.rel ? `Timer starts where the ball's center changed from moving down to moving up, at ${R.tRel.toFixed(3)} s in the clip.`
-    : 'No change from moving down to moving up was found, so timing starts at the first marked point. Mark a few frames of the ball coming down into the setter\'s hands.');
+  if (R.when) notes.push(`Set ${R.num}, seen live at ${R.when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}.`);
+  notes.push(!R.rel ? 'No change from moving down to moving up was found, so timing starts at the first marked point. Mark a few frames of the ball coming down into the setter\'s hands.'
+    : R.hidden ? 'The ball was hidden in the setter\'s hands, so the timer starts where its path in meets its path out.'
+    : R.when ? 'Timer starts where the ball\'s center changed from moving down to moving up.'
+    : `Timer starts where the ball's center changed from moving down to moving up, at ${R.tRel.toFixed(3)} s in the clip.`);
   if (R.ext) notes.push('The target is past the last tracked point, so that part is extrapolated. Track further.');
   if (set.slow) notes.push(`Slow-motion factor ×${R.k.toFixed(1)} (from gravity).`);
   else if (!set.lockg) notes.push(R.gReal > 8.3 && R.gReal < 11.3
@@ -531,9 +569,12 @@ function layout() {
   cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
   view = { w, h, s: w / S.vw, dpr };
 }
+let shownKey = '';
 function render() {
   const R = analyze();
-  showResults(R);
+  const key = S.live ? `${S.shown ? S.shown.num : 0}|${!!R.f}|${set.auto}` : '';
+  if (!S.live || key !== shownKey) showResults(R);
+  shownKey = key;
   if (!S.vw) return;
   const { s, dpr, w, h } = view;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -571,6 +612,12 @@ function render() {
   if (!S.live) {
     const now = ft(S.frame);
     for (const q of S.pts) if (Math.abs(q.t - now) >= 1e-6) dot(q, 3.5, '#ffd23f', 'rgba(0,0,0,.6)');
+  } else if (set.auto) {   // live tracking: what the app is following right now
+    for (const tr of D.tracks) if (tr.pts.length >= 4) {
+      ctx.beginPath(); tr.pts.forEach((q, i) => i ? ctx.lineTo(q.x * s, q.y * s) : ctx.moveTo(q.x * s, q.y * s));
+      ctx.strokeStyle = 'rgba(120,220,255,.9)'; ctx.lineWidth = 2; ctx.stroke();
+    }
+    for (const q of D.dets) dot(q, 5, null, '#ffd23f');
   }
   if (set.trail && S.trail) drawTrail(S.trail);   // the red line goes over the point dots, so it stays visible
   if (!S.live) {
@@ -584,7 +631,7 @@ function render() {
 }
 function makeTrail(R) {
   const F = R.F, f = R.f, pts = [toPx(R.rel.x, R.rel.y, f)];
-  for (const q of S.pts) {
+  for (const q of (R.src || S.pts)) {
     if (q.t <= R.rel.t || q.t > F.t1 + 1e-6) continue;
     if (F.res({ t: q.t, ...toM(q, f) }) > Math.max(4 * F.rms, 0.1)) continue;   // leave out a stray point
     pts.push({ x: q.x, y: q.y });
@@ -745,8 +792,9 @@ async function startLive() {
   $('empty').hidden = true; cv.hidden = false;
   $('liveBar').hidden = false; $('scrubBar').hidden = true; $('clipBar').hidden = true;
   setMode(frameOf() ? 'B' : 'L'); layout(); syncScrub();
-  startRec();
-  requestAnimationFrame(liveLoop);
+  startRec(); detReset();
+  clearInterval(liveTimer); liveTimer = setInterval(liveTick, 300);
+  if (cam.requestVideoFrameCallback) cam.requestVideoFrameCallback(liveFrame); else requestAnimationFrame(liveFrame);
 }
 function camFail(why) {
   const w = $('camWarn');
@@ -755,23 +803,157 @@ function camFail(why) {
   if (cv.hidden) return;
   msg(w.textContent);
 }
-let lastBufDraw = 0;
-async function liveLoop(now) {
+/* ---------- continuous tracking while live ---------- */
+const D = { W: 0, H: 0, sc: 1, src: 0, stamp: 0, tracks: [], ended: [], dets: [], nid: 0, nset: 0, lastT: -1, clockNow: false, n: 0, t0: 0, rate: 0 };
+function detReset() { D.bg = null; D.tracks = []; D.ended = []; D.dets = []; D.lastT = -1; D.clockNow = false; D.n = 0; }
+function detect(t) {
+  const f = frameOf();
+  if (!f || !set.auto) { D.dets = []; return; }
+  if (D.src !== S.vw * 10000 + S.vh) {
+    D.W = Math.min(480, S.vw); D.sc = D.W / S.vw; D.H = Math.round(S.vh * D.sc); D.src = S.vw * 10000 + S.vh;
+    D.wc = document.createElement('canvas'); D.wc.width = D.W; D.wc.height = D.H;
+    D.wx = D.wc.getContext('2d', { willReadFrequently: true });
+    const N = D.W * D.H; D.g = new Float32Array(N); D.mask = new Uint8Array(N); D.lab = new Int32Array(N); D.stack = new Int32Array(N); D.bg = null;
+  }
+  const { W, H, sc, g, mask, lab, stack } = D;
+  D.wx.drawImage(fc, 0, 0, W, H);
+  const px = D.wx.getImageData(0, 0, W, H).data;
+  for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = 0.299 * px[j] + 0.587 * px[j + 1] + 0.114 * px[j + 2];
+  if (!D.bg) { D.bg = Float32Array.from(g); D.dets = []; return; }
+  const bg = D.bg;
+  // only look where a set can be: a little past each antenna, from about 3 ft off the floor upward
+  const cs = [[-2, -1.6], [set.gap + 2, -1.6], [-2, 6], [set.gap + 2, 6]].map(([x, y]) => toPx(x, y, f));
+  const x0 = clamp(Math.floor(Math.min(...cs.map(c => c.x)) * sc), 1, W - 2), x1 = clamp(Math.ceil(Math.max(...cs.map(c => c.x)) * sc), 1, W - 2);
+  const y0 = clamp(Math.floor(Math.min(...cs.map(c => c.y)) * sc), 1, H - 2), y1 = clamp(Math.ceil(Math.max(...cs.map(c => c.y)) * sc), 1, H - 2);
+  const r = BALL_R / f.mpp * sc, aBall = Math.PI * r * r, amin = Math.max(3, 0.25 * aBall), amax = Math.max(14, 5 * aBall);
+  for (let y = y0; y <= y1; y++) for (let x = x0, i = y * W + x0; x <= x1; x++, i++) mask[i] = Math.abs(g[i] - bg[i]) > 24 ? 1 : 0;
+  for (let i = 0; i < g.length; i++) bg[i] += (g[i] - bg[i]) * 0.06;
+  const st = ++D.stamp, dets = [];
+  let blobs = 0;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const i0 = y * W + x;
+    if (!mask[i0] || lab[i0] === st) continue;
+    let sp = 0, area = 0, sx = 0, sy = 0, mnx = x, mxx = x, mny = y, mxy = y;
+    stack[sp++] = i0; lab[i0] = st;
+    while (sp) {
+      const j = stack[--sp], jx = j % W, jy = (j - jx) / W;
+      area++; sx += jx; sy += jy;
+      if (jx < mnx) mnx = jx; if (jx > mxx) mxx = jx; if (jy < mny) mny = jy; if (jy > mxy) mxy = jy;
+      if (jx > x0 && mask[j - 1] && lab[j - 1] !== st) { lab[j - 1] = st; stack[sp++] = j - 1; }
+      if (jx < x1 && mask[j + 1] && lab[j + 1] !== st) { lab[j + 1] = st; stack[sp++] = j + 1; }
+      if (jy > y0 && mask[j - W] && lab[j - W] !== st) { lab[j - W] = st; stack[sp++] = j - W; }
+      if (jy < y1 && mask[j + W] && lab[j + W] !== st) { lab[j + W] = st; stack[sp++] = j + W; }
+    }
+    blobs++;
+    if (area < amin || area > amax) continue;
+    const bw = mxx - mnx + 1, bh = mxy - mny + 1;
+    if (Math.max(bw, bh) / Math.min(bw, bh) > 3.2 || area / (bw * bh) < 0.35) continue;
+    dets.push({ x: sx / area / sc, y: sy / area / sc });
+  }
+  if (dets.length > 25 || blobs > 400) { D.dets = []; D.bg = Float32Array.from(g); return; }  // the whole picture changed (camera bumped, lights): start over
+  D.dets = dets;
+  trackStep(t, dets.map(d => ({ ...d, m: toM(d, f) })));
+}
+function trackStep(t, dets) {
+  const pairs = [];
+  for (const tr of D.tracks) {
+    const p = tr.pts[tr.pts.length - 1], dt = t - p.t;
+    if (dt <= 0) continue;
+    let ex = p.m.x, ey = p.m.y, gate;
+    if (tr.pts.length >= 2) {
+      const q = tr.pts[tr.pts.length - 2], d2 = p.t - q.t, vx = (p.m.x - q.m.x) / d2, vy = (p.m.y - q.m.y) / d2;
+      ex += vx * dt; ey += vy * dt - G / 2 * dt * dt; gate = 0.25 + Math.hypot(vx, vy) * dt * 0.6;
+    } else gate = Math.min(1.2, 0.2 + 20 * dt);
+    dets.forEach((d, j) => { const e = Math.hypot(d.m.x - ex, d.m.y - ey); if (e < gate) pairs.push({ tr, j, e }); });
+  }
+  pairs.sort((a, b) => a.e - b.e);
+  const usedT = new Set(), usedD = new Set();
+  for (const { tr, j } of pairs) {
+    if (usedT.has(tr) || usedD.has(j)) continue;
+    usedT.add(tr); usedD.add(j);
+    tr.pts.push({ t, x: dets[j].x, y: dets[j].y, m: dets[j].m });
+    if (tr.pts.length > 300) tr.pts.shift();
+  }
+  dets.forEach((d, j) => { if (!usedD.has(j) && D.tracks.length < 40) D.tracks.push({ id: ++D.nid, pts: [{ t, x: d.x, y: d.y, m: d.m }] }); });
+  D.tracks = D.tracks.filter(tr => {
+    if (t - tr.pts[tr.pts.length - 1].t < 0.25) return true;
+    checkSet(tr, true);
+    if (tr.pts.length >= 3) D.ended.push(tr);
+    return false;
+  });
+  D.ended = D.ended.filter(tr => t - tr.pts[tr.pts.length - 1].t < 0.8);
+  for (const tr of D.tracks) if (tr.pts.length >= 6) checkSet(tr, false);
+}
+function checkSet(tr, ended) {
+  if (tr.done) return;
+  let p = tr.pts.map(q => ({ t: q.t, x: q.m.x, y: q.m.y })), joined = null;
+  if (!findRelease(p)) {  // the ball may have vanished into the setter's hands: join the track that ended just before
+    if (!tr.joined) {
+      const first = tr.pts[0];
+      let best = null;
+      for (const e of D.ended.concat(D.tracks)) {
+        if (e === tr || e.done || e.pts.length < 3) continue;
+        const l = e.pts[e.pts.length - 1], gap = first.t - l.t;
+        if (gap <= 0 || gap > 0.4 || Math.hypot(first.m.x - l.m.x, first.m.y - l.m.y) > 1.5) continue;
+        if (!best || gap < best.gap) best = { e, gap };
+      }
+      if (best) tr.joined = best.e;
+    }
+    if (!tr.joined) return;
+    joined = tr.joined;
+    p = joined.pts.map(q => ({ t: q.t, x: q.m.x, y: q.m.y })).concat(p);
+  }
+  const R = solve(p);
+  if (!R.T || !R.rel || R.rel.y < -1.2 || R.rel.y > 1.5) return;              // release must be at setting height
+  if (R.n < 6 || R.gReal < 6 || R.gReal > 14 || R.F.rms > 0.08 || R.R0.ang < 5) return;  // a real ball flight, going up
+  const lastT = tr.pts[tr.pts.length - 1].t;
+  if (!ended && lastT < R.T.t) return;          // wait until the ball reaches the target
+  if (ended && R.T.t - lastT > 0.35) return;    // lost too long before the target
+  tr.done = true; if (joined) joined.done = true;
+  const rec = { ...R, when: new Date(), num: ++D.nset, src: (joined ? joined.pts : []).concat(tr.pts).map(q => ({ t: q.t, x: q.x, y: q.y })) };
+  S.sets.unshift(rec); if (S.sets.length > 100) S.sets.pop();
+  S.shown = rec; renderSets();
+}
+function renderSets() {
+  $('setsCard').hidden = !S.sets.length;
+  $('sets').innerHTML = S.sets.map((r, i) => `<li><button data-i="${i}" aria-pressed="${r === S.shown}"><b>Set ${r.num}</b><span>${r.time.toFixed(3)} s</span><span>${sgnIn(r.T.h + set.net - ref())}</span><span>${Math.abs(r.R0.ang).toFixed(0)}° off hands</span></button></li>`).join('');
+}
+$('sets').addEventListener('click', e => { const b = e.target.closest('button[data-i]'); if (b) { S.shown = S.sets[+b.dataset.i]; renderSets(); shownKey = ''; render(); } });
+$('clearSets').addEventListener('click', () => { S.sets = []; S.shown = null; renderSets(); shownKey = ''; render(); });
+$('copySets').addEventListener('click', () => {
+  const rows = ['Set\tTime\tRelease to target (s)\tHeight vs nominal (in)\tHeight at target\tAngle off hands (deg)\tAngle at target (deg)'].concat(S.sets.slice().reverse().map(r =>
+    [r.num, r.when.toLocaleTimeString(), r.time.toFixed(3), ((r.T.h + set.net - ref()) / IN).toFixed(1), ftIn(r.T.h + set.net), r.R0.ang.toFixed(1), r.T.ang.toFixed(1)].join('\t')));
+  navigator.clipboard?.writeText(rows.join('\n')).then(() => msg('Copied. Paste into Notes or a spreadsheet.'), () => msg('Copy was blocked here.'));
+});
+
+let lastBufDraw = 0, liveTimer = null;
+function liveFrame(now, meta) {
   if (!S.live) return;
-  if (cam.videoWidth) fctx.drawImage(cam, 0, 0, S.vw, S.vh);
-  render();
+  if (!meta) { if (cam.currentTime === D.lastCT) { requestAnimationFrame(liveFrame); return; } D.lastCT = cam.currentTime; }
+  let t = meta && meta.mediaTime;
+  if (D.clockNow || !(t > D.lastT)) { D.clockNow = D.clockNow || D.lastT >= 0; t = (meta ? now : performance.now()) / 1000; }
+  if (t > D.lastT) {
+    D.lastT = t;
+    if (cam.videoWidth) { fctx.drawImage(cam, 0, 0, S.vw, S.vh); detect(t); }
+    D.n++; if (!D.t0) D.t0 = performance.now();
+    render();
+  }
+  if (cam.requestVideoFrameCallback) cam.requestVideoFrameCallback(liveFrame); else requestAnimationFrame(liveFrame);
+}
+function liveTick() {
+  if (!S.live) return;
   const age = (performance.now() - recStart) / 1000;
   if (rec && age >= +set.buf) { const r = stopRec(); startRec(); r.then(b => { if (b) prevClip = b; }); }
-  if (now - lastBufDraw > 250) {
-    lastBufDraw = now;
-    const held = Math.min(+set.buf, age + (prevClip ? +set.buf : 0));
-    $('bufTxt').textContent = `Keeping the last ${clock(held)} (max ${clock(+set.buf)})`;
-  }
-  requestAnimationFrame(liveLoop);
+  const held = Math.min(+set.buf, age + (prevClip ? +set.buf : 0));
+  const el = (performance.now() - D.t0) / 1000;
+  if (el > 1) { D.rate = D.n / el; D.n = 0; D.t0 = performance.now(); }
+  $('bufTxt').textContent = `Keeping the last ${clock(held)} (max ${clock(+set.buf)})`;
+  $('time').textContent = `Live · ${S.vw}×${S.vh}${set.auto && frameOf() ? ` · tracking ${Math.round(D.rate)} fps` : ''}`;
 }
+
 async function review() {
   if (!S.live) return;
-  S.live = false;
+  S.live = false; clearInterval(liveTimer);
   const last = await stopRec();
   clips = [prevClip, last].filter(Boolean);
   prevClip = null;
@@ -791,7 +973,7 @@ $('clipLast').addEventListener('click', () => clips.length && openAndFind(clips[
 $('file').addEventListener('change', async e => {
   const file = e.target.files[0]; e.target.value = '';
   if (!file) return;
-  if (S.live) { S.live = false; await stopRec(); prevClip = null; }
+  if (S.live) { S.live = false; clearInterval(liveTimer); await stopRec(); prevClip = null; }
   clips = []; $('liveBar').hidden = true; $('scrubBar').hidden = false; $('clipBar').hidden = true;
   openClip(file, { keepCal: false });
 });
@@ -1201,21 +1383,21 @@ function save() { try { localStorage.setItem(KEY, JSON.stringify(set)); } catch 
 function apply() {
   const n = (+set.net).toFixed(2); $('net').value = n; if ($('net').value !== n) $('net').value = '2.43';
   $('gap').value = (set.gap / FT).toFixed(2); $('fps').value = String(set.fps); $('buf').value = String(set.buf);
-  $('slow').checked = set.slow; $('lockg').checked = set.lockg; $('lockg').disabled = set.slow; $('snap').checked = set.snap; $('toss').value = set.toss;
+  $('auto').checked = set.auto; $('slow').checked = set.slow; $('lockg').checked = set.lockg; $('lockg').disabled = set.slow; $('snap').checked = set.snap; $('toss').value = set.toss;
   $('trailBtn').setAttribute('aria-pressed', set.trail); $('trailBtn').textContent = `Red line: ${set.trail ? 'on' : 'off'}`;
   $('tgt').value = set.tgt; $('side').value = set.side; $('refFt').value = set.refFt; $('refIn').value = set.refIn; $('jump').value = String(set.jump);
 }
 function onSetting() {
   const oldFps = fps(), t = ft(S.frame);
   set.net = +$('net').value; set.gap = clamp((+$('gap').value || 29.53) * FT, 3, 12); set.fps = +$('fps').value; set.buf = +$('buf').value;
-  set.slow = $('slow').checked; set.lockg = $('lockg').checked; set.snap = $('snap').checked; set.toss = $('toss').value; set.jump = +$('jump').value;
+  set.auto = $('auto').checked; set.slow = $('slow').checked; set.lockg = $('lockg').checked; set.snap = $('snap').checked; set.toss = $('toss').value; set.jump = +$('jump').value;
   set.tgt = clamp(+$('tgt').value || 0, 0, 29); set.side = $('side').value;
   set.refFt = clamp(Math.round(+$('refFt').value || 0), 0, 15); set.refIn = clamp(+$('refIn').value || 0, 0, 11.99);
   $('lockg').disabled = set.slow; save();
   if (S.vw && !S.live && fps() !== oldFps) { S.n = Math.max(1, Math.floor(S.dur * fps())); S.frame = clamp(Math.round(t * fps() - 0.5), 0, S.n - 1); syncScrub(); }
   if (!S.live) render();
 }
-for (const id of ['net', 'fps', 'buf', 'slow', 'lockg', 'snap', 'toss', 'jump', 'side']) $(id).addEventListener('input', onSetting);
+for (const id of ['net', 'fps', 'buf', 'auto', 'slow', 'lockg', 'snap', 'toss', 'jump', 'side']) $(id).addEventListener('input', onSetting);
 for (const id of ['gap', 'tgt', 'refFt', 'refIn']) { $(id).addEventListener('change', () => { onSetting(); apply(); }); $(id).addEventListener('input', onSetting); }
 new ResizeObserver(() => { layout(); if (!S.live) render(); }).observe($('stage'));
 
